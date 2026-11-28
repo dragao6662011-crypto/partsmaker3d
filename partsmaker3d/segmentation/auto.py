@@ -285,19 +285,25 @@ def propose(mesh: trimesh.Trimesh) -> Segmentation:
     labels = np.zeros(len(mesh.faces), dtype=np.int32)
     centers = mesh.triangles_center
     if len(pieces) > 1:
-        # acessórios soltos: cada um vira uma parte
-        from ..core.mesh_validation import component_labels
+        # acessórios soltos: cada um vira uma parte; migalhas soltas (sujeira de IA) ficam com
+        # a parte mais próxima em vez de virar centenas de "acessórios"
+        from ..core.mesh_validation import component_labels, fragment_mask
         cl = component_labels(mesh)
-        big = np.bincount(cl).argmax() if len(pieces) > 1 else 0
-        body_mask = cl == big
-        _, idx = tree.query(centers[body_mask])
-        labels[body_mask] = comp_label[comp_of[idx]]
-        acc_ids = [k for k in np.unique(cl) if k != big]
-        for j, k in enumerate(sorted(acc_ids, key=lambda k: -(cl == k).sum())):
+        sizes = np.bincount(cl)
+        big = int(sizes.argmax())
+        crumbs = fragment_mask(mesh, cl)
+        attach = (cl == big) | crumbs[cl]
+        _, idx = tree.query(centers[attach], workers=-1)
+        labels[attach] = comp_label[comp_of[idx]]
+        acc_ids = [k for k in range(len(sizes)) if k != big and not crumbs[k]]
+        acc_label = np.full(len(sizes), -1, dtype=np.int64)
+        for j, k in enumerate(sorted(acc_ids, key=lambda k: -sizes[k])):
             parts.append(PartLabel(f"Acessório {j + 1}", PALETTE[(len(parts) + 3) % len(PALETTE)]))
-            labels[cl == k] = len(parts) - 1
+            acc_label[k] = len(parts) - 1
+        own = acc_label[cl] >= 0
+        labels[own] = acc_label[cl][own]
     else:
-        _, idx = tree.query(centers)
+        _, idx = tree.query(centers, workers=-1)
         labels[:] = comp_label[comp_of[idx]]
     hints = []
     for s in slabs:

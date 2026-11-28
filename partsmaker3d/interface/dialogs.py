@@ -16,7 +16,7 @@ from ..core.mesh_export import EXPORT_FORMATS, ExportCheck
 from ..core.mesh_import import SUPPORTED_FORMATS, ImportResult
 from ..core.mesh_repair import RepairOptions, RepairResult
 from ..core.mesh_validation import MeshReport, total_problems
-from ..core.units import Unit, format_dims, format_length
+from ..core.units import Unit, format_dims
 from ..project.operations import ImportOptions
 from . import theme
 from .panels import report_html
@@ -479,11 +479,12 @@ class ProfilesDialog(QDialog):
         builtin = {p.name for p in BUILTIN}
         out = []
         for r in range(self.table.rowCount()):
-            def num(c, lo=0.0, hi=5.0):
+            def num(c, lo=0.0, hi=5.0, r=r):
                 try:
-                    return min(max(float(self.table.item(r, c).text().replace(",", ".")), lo), hi)
-                except ValueError:
-                    return 0.15
+                    v = float(self.table.item(r, c).text().replace(",", "."))
+                except (ValueError, AttributeError):
+                    v = 0.15  # célula vazia ou texto inválido
+                return min(max(v, lo), hi) if v == v else lo
             name = self.table.item(r, 0).text().strip() or f"Perfil {r + 1}"
             out.append(ToleranceProfile(
                 name, name, num(1, 0, 1), num(2, 0, 1), num(3, 0, 2), num(4, 0.4, 5),

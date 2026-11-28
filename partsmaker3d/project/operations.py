@@ -36,7 +36,8 @@ class ImportOutcome:
     scale_factor: float
 
 
-def prepare_import(result: ImportResult, options: ImportOptions, color_offset: int = 0) -> ImportOutcome:
+def prepare_import(result: ImportResult, options: ImportOptions, color_offset: int = 0,
+                   reports=None) -> ImportOutcome:
     """Executa o pipeline de importação sobre cópias (pesado: rodar em segundo plano)."""
     meshes = [(m.name, m.mesh) for m in result.meshes]
     factor = options.file_unit.to_mm
@@ -54,7 +55,9 @@ def prepare_import(result: ImportResult, options: ImportOptions, color_offset: i
     parts = []
     for i, (name, mesh) in enumerate(meshes):
         if options.repair:
-            rr = repair_mesh(mesh, options.repair_options, name)
+            # o relatório da leitura vale se a malha não foi girada nem escalada
+            before = reports[i] if reports is not None and mesh is result.meshes[i].mesh else None
+            rr = repair_mesh(mesh, options.repair_options, name, before)
             repairs.append(rr)
             mesh = rr.mesh
         parts.append(Part(name=name, mesh=mesh, color=palette_color(color_offset + i), source="importação"))

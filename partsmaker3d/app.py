@@ -36,4 +36,10 @@ def main(argv=None) -> int:
         sys.__excepthook__(exc_type, exc, tb)
 
     sys.excepthook = excepthook
-    return app.exec()
+    code = app.exec()
+    # libera a janela (e as malhas/cortes do manifold3d) antes de o Python encerrar
+    win.deleteLater()
+    del win
+    import gc
+    gc.collect()
+    return code

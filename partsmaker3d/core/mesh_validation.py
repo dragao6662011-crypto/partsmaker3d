@@ -86,8 +86,8 @@ class MeshReport:
 
 def boundary_loops(mesh: trimesh.Trimesh) -> list[np.ndarray]:
     """Laços de borda ordenados (cada laço é um buraco), arestas no sentido das faces."""
-    if len(mesh.faces) == 0:
-        return []
+    if len(mesh.faces) == 0 or not (edge_use_counts(mesh) == 1).any():
+        return []  # fechada: nenhum laço (caminho rápido)
     groups = grouping.group_rows(mesh.edges_sorted, require_count=1)
     if len(groups) == 0:
         return []
@@ -145,27 +145,65 @@ def _split_pinched(loop: list[int]) -> list[np.ndarray]:
     return out
 
 
+def _edge_keys(faces: np.ndarray, n_vertices: int) -> np.ndarray:
+    """Uma chave inteira por aresta de face (3 por face, na ordem f0f1, f1f2, f2f0), igual
+    para as duas faces que compartilham a aresta. Bem mais rápido que comparar linhas."""
+    f = np.asarray(faces, dtype=np.int64)
+    a = f[:, [0, 1, 2]].ravel()
+    b = f[:, [1, 2, 0]].ravel()
+    return np.minimum(a, b) * np.int64(max(n_vertices, 1)) + np.maximum(a, b)
+
+
+def edge_use_counts(mesh: trimesh.Trimesh) -> np.ndarray:
+    """Quantas faces usam cada aresta distinta."""
+    keys = np.sort(_edge_keys(mesh.faces, len(mesh.vertices)))
+    if len(keys) == 0:
+        return np.zeros(0, dtype=np.int64)
+    starts = np.r_[0, np.nonzero(np.diff(keys))[0] + 1]
+    return np.diff(np.r_[starts, len(keys)])
+
+
 def component_labels(mesh: trimesh.Trimesh) -> np.ndarray:
-    """Rótulo de componente por face (faces duplicadas herdam o rótulo da original)."""
-    sorted_faces = np.sort(mesh.faces, axis=1)
-    uniq, inverse = grouping.unique_rows(sorted_faces)
-    sub = trimesh.Trimesh(vertices=mesh.vertices, faces=mesh.faces[uniq], process=False, validate=False)
-    labels = trimesh.graph.connected_component_labels(sub.face_adjacency, node_count=len(uniq))
-    return labels[inverse]
+    """Rótulo de componente por face: faces ligadas por arestas compartilhadas."""
+    from scipy.sparse import coo_matrix
+    from scipy.sparse.csgraph import connected_components
+
+    n = len(mesh.faces)
+    if n == 0:
+        return np.zeros(0, dtype=np.int64)
+    keys = _edge_keys(mesh.faces, len(mesh.vertices))
+    order = np.argsort(keys, kind="stable")
+    same = keys[order[1:]] == keys[order[:-1]]
+    fa = order[:-1][same] // 3
+    fb = order[1:][same] // 3
+    g = coo_matrix((np.ones(len(fa), dtype=np.int8), (fa, fb)), shape=(n, n))
+    _, labels = connected_components(g, directed=False)
+    # numeração estável: na ordem da primeira face de cada componente
+    _, first = np.unique(labels, return_index=True)
+    remap = np.empty(len(first), dtype=np.int64)
+    remap[np.argsort(np.argsort(first))] = np.arange(len(first))
+    return remap[labels]
 
 
 def fragment_mask(mesh: trimesh.Trimesh, labels: np.ndarray, ratio: float = SMALL_FRAGMENT_RATIO) -> np.ndarray:
     """Para cada componente, True se for um fragmento minúsculo (sujeira)."""
-    count = int(labels.max()) + 1
+    count = int(labels.max()) + 1 if len(labels) else 0
     if count <= 1:
         return np.zeros(count, dtype=bool)
     total = float(np.linalg.norm(mesh.extents))
-    small = np.zeros(count, dtype=bool)
-    for k in range(count):
-        verts = mesh.vertices[np.unique(mesh.faces[labels == k])]
-        diag = float(np.linalg.norm(verts.max(axis=0) - verts.min(axis=0)))
-        small[k] = diag < ratio * total
-    return small
+    order = np.argsort(labels, kind="stable")
+    pts = np.asarray(mesh.vertices)[np.asarray(mesh.faces)[order]]  # (F, 3, 3)
+    lo_f, hi_f = pts.min(axis=1), pts.max(axis=1)
+    starts = np.r_[0, np.nonzero(np.diff(labels[order]))[0] + 1]
+    lo = np.minimum.reduceat(lo_f, starts, axis=0)
+    hi = np.maximum.reduceat(hi_f, starts, axis=0)
+    return np.linalg.norm(hi - lo, axis=1) < ratio * total
+
+
+def mesh_volume(mesh: trimesh.Trimesh) -> float:
+    """Volume com sinal (só a soma dos tetraedros; mais leve que mass_properties)."""
+    t = np.asarray(mesh.vertices)[np.asarray(mesh.faces)]
+    return float(np.einsum("ij,ij->i", t[:, 0], np.cross(t[:, 1], t[:, 2])).sum() / 6.0)
 
 
 def component_stats(mesh: trimesh.Trimesh) -> tuple[int, int]:
@@ -194,7 +232,7 @@ def analyze_mesh(mesh: trimesh.Trimesh, name: str = "") -> MeshReport:
     r.area = float(mesh.area)
 
     # Arestas: borda (usadas 1 vez) e não-manifold (usadas 3+ vezes).
-    _, counts = np.unique(mesh.edges_sorted, axis=0, return_counts=True)
+    counts = edge_use_counts(mesh)
     r.boundary_edges = int((counts == 1).sum())
     r.nonmanifold_edges = int((counts > 2).sum())
     r.watertight = r.boundary_edges == 0 and r.nonmanifold_edges == 0
@@ -222,7 +260,7 @@ def analyze_mesh(mesh: trimesh.Trimesh, name: str = "") -> MeshReport:
         r.components = 1
 
     if r.watertight and r.winding_consistent:
-        r.volume = float(mesh.volume)
+        r.volume = mesh_volume(mesh)
         r.inverted = r.volume < 0
 
     _build_issues(r)

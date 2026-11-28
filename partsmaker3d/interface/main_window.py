@@ -9,15 +9,15 @@ import numpy as np
 from PySide6.QtCore import QSettings, Qt, QTimer, QUrl
 from PySide6.QtGui import QAction, QDesktopServices, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
-    QApplication, QColorDialog, QComboBox, QDockWidget, QFileDialog, QInputDialog, QLabel,
+    QApplication, QColorDialog, QComboBox, QDockWidget, QFileDialog, QLabel,
     QMainWindow, QMessageBox, QProgressBar, QToolBar,
 )
 
 from .. import APP_NAME
 from ..core.mesh_export import check_for_export, export_project_folder
-from ..core.mesh_import import FILE_FILTER, ImportError_, load_model
+from ..core.mesh_import import FILE_FILTER, load_model
 from ..core.mesh_repair import RepairOptions
-from ..core.mesh_validation import analyze_mesh, analyze_parts
+from ..core.mesh_validation import analyze_mesh
 from ..core.part import Part
 from ..core.units import Unit, format_dims_compact as format_dims, format_length
 from ..project import operations as ops
@@ -635,7 +635,7 @@ class MainWindow(QMainWindow):
             return
         offset = 0 if new_project else len(self.doc.parts)
         self.set_busy("Preparando o modelo" + (" e corrigindo a malha…" if options.repair else "…"))
-        run_task(ops.prepare_import, result, options, offset,
+        run_task(ops.prepare_import, result, options, offset, reports,
                  on_done=lambda outcome: self._finish_import(result, options, outcome, new_project),
                  on_error=lambda msg, tb: self._error("Falha ao preparar o modelo", msg, tb))
 
