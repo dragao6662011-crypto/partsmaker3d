@@ -247,7 +247,11 @@ def test_parts_mode_flow(win, qtbot, models):
     assert win.seg_dock.isVisible() and win.viewport.in_paint_mode and not win.a_export.isEnabled()
     seg = win._painter.seg
     names = [p.name for p in seg.parts]
-    for n in ("Cabeça", "Corpo", "Braço direito", "Braço esquerdo", "Base"):
+    ai_on = __import__("partsmaker3d.segmentation.sam", fromlist=["x"]).available()
+    # com a IA: peças como o Fernando monta (braços no corpo, pernas juntas)
+    expected = ("Cabeça", "Corpo", "Pernas", "Base") if ai_on else \
+        ("Cabeça", "Corpo", "Braço direito", "Braço esquerdo", "Base")
+    for n in expected:
         assert n in names
     assert win.seg_panel.parts.count() == len(names)
 
@@ -370,7 +374,8 @@ def test_parts_mode_flow(win, qtbot, models):
     names = [p.name for p in win.doc.parts]
     assert "Cabeça" in names and "Vaso" in names and "Base" in names
     assert all(p.mesh.is_watertight for p in win.doc.parts)
-    assert len(win.doc.state.valid_joints()) >= 5
+    # com a IA são menos peças (braços no corpo, pernas juntas): cabeça, pernas, base e vaso
+    assert len(win.doc.state.valid_joints()) >= (4 if ai_on else 5)
     assert win.conn_dock.isVisible()
 
     # encaixes em várias ligações de uma vez; o usuário escolhe quais
@@ -408,7 +413,7 @@ def test_parts_ai_click(win, qtbot, models):
     wait_idle(qtbot, win)
     win.start_parts()
     wait_idle(qtbot, win)
-    qtbot.waitUntil(lambda: getattr(win._painter, "ai", None) is not None, timeout=120000)
+    assert getattr(win._painter, "ai", None) is not None
     assert win.seg_panel.tool_buttons["ia"].isVisibleTo(win.seg_panel)
     win.seg_panel.set_tool("ia")
     mesh = win._painter.mesh

@@ -76,14 +76,18 @@ def _prepare_segmentation(mesh):
     from ..segmentation.labels import paint_mesh
     from ..segmentation.brush import Painter
     pm = paint_mesh(mesh)
-    return Painter(pm, propose(pm))  # o Painter (vizinhança das faces) também é montado aqui, fora da tela
-
-
-def _prepare_ai(mesh, seg):
-    """Segundo plano: fotos do modelo + leitura pela IA, e as bordas das partes ajustadas."""
-    from ..segmentation.ai import AiViews
-    ai = AiViews(mesh)
-    return ai, ai.refine(seg)
+    geo = propose(pm)
+    if _ai_available():
+        # a IA olha o modelo de vários ângulos e confere as partes já na primeira sugestão
+        try:
+            from ..segmentation.ai import AiViews, ai_suggest
+            ai = AiViews(pm)
+            painter = Painter(pm, ai_suggest(ai, geo))
+            painter.ai = ai
+            return painter
+        except Exception:  # noqa: BLE001
+            log.exception("IA falhou; seguindo só com a geometria")
+    return Painter(pm, geo)  # o Painter (vizinhança das faces) também é montado aqui, fora da tela
 
 
 def _ai_available() -> bool:
@@ -1347,7 +1351,8 @@ class MainWindow(QMainWindow):
             self.toggle_explode(False)
         self.selected = [part.id]
         self.parts_panel.select_ids(self.selected)
-        self.set_busy("Reconhecendo as partes do personagem…")
+        self.set_busy("Reconhecendo as partes do personagem com a IA (até 1 minuto em modelos grandes)…"
+                      if _ai_available() else "Reconhecendo as partes do personagem…")
         run_task(_prepare_segmentation, part.mesh,
                  on_done=lambda res: self._parts_ready(part.id, res),
                  on_error=lambda m, tb: self._error("Falha ao reconhecer as partes", m, tb))
@@ -1377,31 +1382,12 @@ class MainWindow(QMainWindow):
         self._view("front")
         self.statusBar().showMessage("Confira as cores. Botão esquerdo pinta, botão direito gira. "
                                      "Enter separa as peças, Esc cancela.")
-        self.seg_panel.set_ai_ready(False)
         self._ai_working = False
-        if _ai_available():
-            self.statusBar().showMessage("A IA está olhando o modelo de vários ângulos para ajustar as bordas "
-                                         "das partes… você já pode conferir e pintar.", 30000)
-            run_task(_prepare_ai, mesh, seg.copy(),
-                     on_done=lambda res: self._ai_ready(painter, res),
-                     on_error=lambda m, tb: log.warning("IA indisponível: %s\n%s", m, tb))
-
-    def _ai_ready(self, painter, res):
-        if self._closed or self._painter is not painter:
-            return
-        ai, refined = res
-        painter.ai = ai
-        if not painter.undo_stack and refined.labels.shape == painter.seg.labels.shape:
-            # ainda não pintou nada: aplica as bordas da IA (Desfazer volta para as da geometria)
-            if (refined.labels != painter.seg.labels).any():
-                painter.begin_stroke()
-                painter.seg.labels[:] = refined.labels
-                painter.seg.notes = list(refined.notes)
-                self._seg_redraw()
-                self._seg_refresh_parts()
-                self.seg_panel.set_notes(painter.seg.notes)
-        self.seg_panel.set_ai_ready(True)
-        self.statusBar().showMessage("IA pronta: use \"Clique IA\" e clique numa parte para pintá-la inteira.", 10000)
+        ready = getattr(painter, "ai", None) is not None
+        self.seg_panel.set_ai_ready(ready)
+        if ready:
+            self.statusBar().showMessage("Partes sugeridas pela IA. Confira; para separar mais (um braço, o "
+                                         "cabelo), crie uma cor e use o Clique IA.", 15000)
 
     def _ai_click(self, face):
         painter = self._painter
@@ -1435,7 +1421,9 @@ class MainWindow(QMainWindow):
             log.error("clique IA falhou: %s\n%s", m, tb)
             self.statusBar().showMessage("A IA não conseguiu reconhecer esta parte.", 6000)
 
-        run_task(ai.select, int(face), on_done=done, on_error=fail)
+        cam = self.viewport.plotter.camera
+        view_dir = np.asarray(cam.focal_point, float) - np.asarray(cam.position, float)
+        run_task(ai.select, int(face), True, view_dir, on_done=done, on_error=fail)
 
     def _seg_rgb(self):
         seg = self._painter.seg

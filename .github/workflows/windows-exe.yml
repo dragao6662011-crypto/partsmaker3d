@@ -37,7 +37,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: assets/models
-          key: mobile-sam-f706ad9-onnx-v1
+          key: mobile-sam-f706ad9-onnx-v2
 
       - name: Converter o modelo da IA
         if: steps.sam-cache.outputs.cache-hit != 'true'

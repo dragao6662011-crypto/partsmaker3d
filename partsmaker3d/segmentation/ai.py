@@ -17,6 +17,10 @@ import trimesh
 from .labels import Segmentation
 from .views import View, render_views
 
+DEBUG = False
+SPREAD_IOU = 0.25
+KEEP_RATIO = 0.6
+NEAR = 0.03
 MIN_PIXELS = 150  # região pequena demais numa foto: não vale a pena perguntar à IA
 
 
@@ -158,8 +162,11 @@ class AiViews:
         return best, best_iou
 
     # ------------------------------------------------------------ clique-semente
-    def select(self, face: int, cycle: bool = True) -> np.ndarray:
-        """Faces da parte clicada. Clicar de novo na mesma região troca o tamanho."""
+    def select(self, face: int, cycle: bool = True, view_dir=None) -> np.ndarray:
+        """Faces da parte clicada. Clicar de novo na mesma região troca o tamanho.
+
+        ``view_dir``: para onde a câmera da tela olha. A IA usa a foto mais parecida com o que
+        a pessoa está vendo (de frente, a calça aparece inteira; de lado, só uma perna)."""
         level = 0
         if cycle and self._last is not None and self._last[2][face]:
             level = self._last[1] + 1
@@ -180,6 +187,11 @@ class AiViews:
                     continue
             n = self.mesh.face_normals[face]
             score = float(-(n @ v.direction))
+            if score <= 0.15:
+                continue
+            if view_dir is not None:
+                vd = np.asarray(view_dir, float)
+                score = 1.0 + float(vd @ v.direction) / max(np.linalg.norm(vd), 1e-12) + 0.3 * score
             if score > best_score:
                 best_k, best_score = k, score
         if best_k is None:
@@ -188,16 +200,48 @@ class AiViews:
         xy = v.project(p[None])
         masks, iou, _ = self.sam.masks(self.emb[best_k], xy, [1])
         options = []
+        fg = v.face_id >= 0
         for m in masks[1:]:  # as 3 respostas (menor, média, maior)
-            m = m & (v.face_id >= 0)
-            if m.sum() >= 20 and not any((m ^ o).sum() < 0.05 * m.sum() for o in options):
+            m = m & fg
+            if m.sum() < 20 or m.sum() > 0.6 * fg.sum():  # o boneco inteiro não é uma parte
+                continue
+            if not any((m ^ o).sum() < 0.05 * m.sum() for o in options):
                 options.append(m)
+        options.sort(key=lambda m: m.sum())
         if not options:
             return np.zeros(0, np.int64)
-        level = level % len(options)
-        sel = self._spread_mask(best_k, options[level], face)
+        # níveis: cada resposta da IA e, se a menor for de um lado só (uma perna, um sapato),
+        # ela junto com a do outro lado (a calça inteira, o par de sapatos)
+        levels = [(0, False)]
+        cx = float(self.mesh.bounds[:, 0].mean())
+        width = float(np.ptp(self.mesh.bounds[:, 0]))
+        if abs(p[0] - cx) > 0.06 * width:
+            levels.append((0, True))
+        levels += [(i, False) for i in range(1, len(options))]
+        level = level % len(levels)
+        oi, mirror = levels[level]
+        sel = self._spread_mask(best_k, options[oi], face)
+        if mirror:
+            sel = sel | self._mirror(sel)
         self._last = (face, level, sel)
         return np.nonzero(sel)[0]
+
+    def _mirror(self, sel: np.ndarray) -> np.ndarray:
+        """Faces do outro lado do boneco (espelho esquerda/direita) que correspondem à seleção."""
+        from scipy.spatial import cKDTree
+        c = self.mesh.triangles_center
+        idx = np.nonzero(sel)[0]
+        if len(idx) == 0:
+            return sel
+        if len(idx) > 30000:
+            idx = idx[np.linspace(0, len(idx) - 1, 30000).astype(np.int64)]
+        cx = float(self.mesh.bounds[:, 0].mean())
+        m = c[idx].copy()
+        m[:, 0] = 2 * cx - m[:, 0]
+        diag = float(np.linalg.norm(self.mesh.extents))
+        d, _ = cKDTree(m).query(c, distance_upper_bound=0.015 * diag, workers=-1)
+        out = np.isfinite(d)
+        return out
 
     def _spread_mask(self, k0: int, mask0: np.ndarray, face: int) -> np.ndarray:
         """Leva a máscara de uma foto para as outras e decide face a face por votos."""
@@ -210,21 +254,43 @@ class AiViews:
         d0 = self.views[k0].direction
         order = sorted((k for k in range(len(self.views)) if k != k0),
                        key=lambda k: -float(self.views[k].direction @ d0))
+        from scipy.spatial import cKDTree
+        centers = self.mesh.triangles_center
+        diag = float(np.linalg.norm(self.mesh.extents))
+        # região esperada em cada foto: faces visíveis ali que ficam bem perto (em 3D) do que a
+        # IA marcou na foto principal. Assim o lado de trás da calça é achado pelo lado da frente,
+        # sem ir crescendo de foto em foto (o que deixava a seleção vazar para o boneco todo).
+        seed = yes > no
+        idx = np.nonzero(seed)[0]
+        if len(idx) > 20000:
+            idx = idx[np.linspace(0, len(idx) - 1, 20000).astype(np.int64)]
+        tree = cKDTree(centers[idx]) if len(idx) else None
         for k in order:
-            cur = yes > no
-            region = self._region_pixels(k, cur)
+            if tree is None:
+                break
+            vis = np.nonzero(self.face_px[k] > 0)[0]
+            dist, _ = tree.query(centers[vis], distance_upper_bound=NEAR * diag, workers=-1)
+            near = np.zeros(self.nf, bool)
+            near[vis[np.isfinite(dist)]] = True
+            cur = seed
+            region = self._region_pixels(k, near | cur)
             if region.sum() < MIN_PIXELS:
                 continue
-            m, iou = self._ask(k, region, negative=self._region_pixels(k, no > yes),
+            m, iou = self._ask(k, region, negative=self._region_pixels(k, (no > yes) & ~near),
                                known=self._region_pixels(k, (yes + no) > 0))
-            if m is None or iou < 0.3:
+            if DEBUG:
+                print("  view", k, "region", int(region.sum()), "iou", round(float(iou), 2), "mask", 0 if m is None else int(m.sum()))
+            if m is None or iou < SPREAD_IOU:
                 continue
             ins, tot = self._faces_in(k, m)
             s = tot > 0
             frac = ins[s] / tot[s]
-            yes[s] += frac
-            no[s] += 1 - frac
-        lab = np.where(yes > no, 1, np.where(no > yes, 0, -1)).astype(np.int64)
+            w = min(1.0, float(iou) / 0.6)  # resposta que bate pouco com o esperado vale menos
+            yes[s] += w * frac
+            no[s] += w * (1 - frac)
+        tot = yes + no
+        r = np.divide(yes, tot, out=np.zeros(self.nf), where=tot > 0)
+        lab = np.where(tot > 0, (r >= KEEP_RATIO).astype(np.int64), -1)
         lab = fill_labels(lab, self.adj)
         lab = _drop_islands(lab, self.adj, self.mesh.area_faces)
         sel = lab == 1
@@ -292,3 +358,39 @@ def _drop_islands(labels: np.ndarray, adj: np.ndarray, area: np.ndarray, keep_ra
         small = cs[carea[cs] < keep_ratio * big]
         out[np.isin(comp, small)] = -1
     return fill_labels(out, adj)
+
+
+# ---------------------------------------------------------------- primeira sugestão feita pela IA
+# Peças como o Fernando monta seus bonecos: cabeça (com cabelo), corpo (com os braços e o que
+# eles seguram), pernas (calça e sapatos juntos) e base. Braços separados ficam para o Clique IA.
+GROUPS = {"Braço direito": "Corpo", "Braço esquerdo": "Corpo",
+          "Perna direita": "Pernas", "Perna esquerda": "Pernas"}
+
+
+def group_parts(geo: Segmentation) -> Segmentation:
+    """Junta braços ao corpo e as duas pernas numa peça só (as faces não mudam de lugar)."""
+    from .labels import NAME_COLORS, PartLabel
+    names = [GROUPS.get(p.name, p.name) for p in geo.parts]
+    order: list[str] = []
+    for nm in names:
+        if nm not in order:
+            order.append(nm)
+    remap = np.array([order.index(nm) for nm in names] + [-1], np.int64)
+    labels = remap[np.where(geo.labels >= 0, geo.labels, len(names))].astype(geo.labels.dtype)
+    out = Segmentation(labels, [], list(geo.hints), [])
+    old = {p.name: p.color for p in geo.parts}
+    for nm in order:
+        out.parts.append(PartLabel(nm, NAME_COLORS.get(nm) or old.get(nm) or (0.6, 0.6, 0.6)))
+    if "Pernas" in order:
+        out.parts[order.index("Pernas")].color = NAME_COLORS["Perna esquerda"]
+    out.notes = [n for n in geo.notes if not n.startswith(("Braço", "As pernas"))]
+    return out
+
+
+def ai_suggest(ai: "AiViews", geo: Segmentation) -> Segmentation:
+    """Primeira sugestão: peças agrupadas pela geometria e bordas ajustadas pela IA."""
+    seg = ai.refine(group_parts(geo))
+    seg.notes.insert(0, "A IA conferiu as bordas olhando o modelo de 11 ângulos. Para separar mais "
+                        "(um braço, o cabelo, um objeto), use o Clique IA com uma cor nova.")
+    seg.notes = [n for n in seg.notes if not n.startswith("As bordas das partes foram")]
+    return seg

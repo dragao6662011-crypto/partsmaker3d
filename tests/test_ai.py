@@ -50,3 +50,32 @@ def test_ai_click_selects_the_whole_ball_front_and_back():
     # quase toda a bola (inclusive as costas) e quase nada da caixa
     assert area[got & ball].sum() > 0.85 * area[ball].sum()
     assert area[got & ~ball].sum() < 0.1 * area[~ball].sum()
+
+
+def test_group_parts_joins_arms_and_legs():
+    from partsmaker3d.segmentation.ai import group_parts
+    from partsmaker3d.segmentation.labels import PartLabel, Segmentation
+    names = ["Cabeça", "Corpo", "Braço direito", "Braço esquerdo", "Perna direita", "Perna esquerda", "Base"]
+    seg = Segmentation(np.array([0, 1, 2, 3, 4, 5, 6, -1], np.int32), [PartLabel(n, (0.5, 0.5, 0.5)) for n in names])
+    out = group_parts(seg)
+    assert [p.name for p in out.parts] == ["Cabeça", "Corpo", "Pernas", "Base"]
+    assert out.labels.tolist() == [0, 1, 1, 1, 2, 2, 3, -1]
+
+
+def test_two_shoes_on_the_floor_are_not_a_base():
+    import sys
+    sys.path.insert(0, "tools")
+    import make_test_models as mt
+    from partsmaker3d.segmentation.auto import propose
+    body = trimesh.creation.capsule(height=30, radius=9)
+    body.apply_translation((0, 0, 45))
+    legs = []
+    for x in (-5, 5):
+        leg = trimesh.creation.cylinder(radius=3.5, height=30, sections=48)
+        leg.apply_translation((x, 0, 17))
+        shoe = trimesh.creation.box((8, 12, 4))
+        shoe.apply_translation((x, 2, 2))
+        legs += [leg, shoe]
+    m = mt.union([body] + legs)
+    seg = propose(m)
+    assert "Base" not in [p.name for p in seg.parts]

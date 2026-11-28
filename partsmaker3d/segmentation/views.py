@@ -87,8 +87,28 @@ def render(mesh: trimesh.Trimesh, direction, size: int = 1024, margin: float = 0
     m = face_id >= 0
     img[m] = 30 + 200 * shade[face_id[m]]
     img = _outline(img, face_id, depth, F, scale)
+    if AO:
+        img = _cavities(img, face_id, depth, F, scale)
     rgb = np.repeat(img[:, :, None], 3, axis=2).clip(0, 255).astype(np.uint8)
     return View(d, right, up, center, scale, size, rgb, face_id)
+
+
+AO = True
+
+
+def _cavities(img, face_id, depth_v, F, scale):
+    """Escurece os vãos (onde a superfície fica mais funda que a vizinhança): a barra do jaleco
+    sobre a calça, a manga sobre a mão. Ajuda a IA a ver onde uma peça de roupa termina."""
+    from scipy.ndimage import gaussian_filter
+    m = face_id >= 0
+    z = np.zeros(face_id.shape)
+    z[m] = depth_v[F[face_id[m]]].mean(axis=1) * scale
+    w = gaussian_filter(m.astype(float), 6)
+    zb = gaussian_filter(z, 6) / np.maximum(w, 1e-6)
+    occ = np.clip((z - zb) / 6.0, 0, 1)
+    out = img.copy()
+    out[m] *= 1 - 0.65 * occ[m]
+    return out
 
 
 def _outline(img, face_id, depth_v, F, scale):

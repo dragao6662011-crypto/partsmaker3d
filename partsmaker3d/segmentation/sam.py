@@ -75,22 +75,31 @@ class Sam:
         out = self.encoder.run(None, {"image": x})[0]
         return Embedding(out, (h, w), scale)
 
-    def masks(self, emb: Embedding, points, labels):
-        """Pontos (coluna, linha) na imagem original; rótulos 1 = dentro, 0 = fora.
+    def low_res(self, emb: Embedding, points, labels):
+        """Lote de pedidos de uma vez. points (B, N, 2) em pixels da imagem original, labels (B, N)
+        (1 = dentro, 0 = fora). Devolve logits (B, 4, 256, 256) no quadro 1024 e notas (B, 4)."""
+        pts = np.asarray(points, np.float32).reshape(len(points), -1, 2) * emb.scale
+        lab = np.asarray(labels, np.float32).reshape(len(points), -1)
+        b = len(pts)
+        pts = np.concatenate([pts, np.zeros((b, 1, 2), np.float32)], axis=1)
+        lab = np.concatenate([lab, -np.ones((b, 1), np.float32)], axis=1)
+        low, iou = self.decoder.run(None, {"image_embeddings": emb.data, "point_coords": pts,
+                                           "point_labels": lab})
+        return low, iou
 
-        Devolve (máscaras (3, h, w) bool, notas (3,)), da menor para a maior região.
-        """
-        pts = np.asarray(points, np.float32).reshape(-1, 2) * emb.scale
-        lab = np.asarray(labels, np.float32).reshape(-1)
-        pts = np.concatenate([pts, np.zeros((1, 2), np.float32)])[None]
-        lab = np.concatenate([lab, np.array([-1], np.float32)])[None]
-        out = self.decoder.run(None, {
-            "image_embeddings": emb.data,
-            "point_coords": pts,
-            "point_labels": lab,
-            "mask_input": np.zeros((1, 1, 256, 256), np.float32),
-            "has_mask_input": np.zeros(1, np.float32),
-            "orig_im_size": np.array(emb.size, np.float32),
-        })
-        masks, iou = out[0][0], out[1][0]
-        return masks > 0.0, iou, masks
+    def upscale(self, emb: Embedding, low: np.ndarray) -> np.ndarray:
+        """Logits 256x256 -> tamanho da imagem original (bilinear), como no SAM."""
+        from scipy.ndimage import zoom
+        h, w = emb.size
+        big = zoom(low.astype(np.float32), (1024 / low.shape[-2], 1024 / low.shape[-1]), order=1)
+        nh, nw = int(round(h * emb.scale)), int(round(w * emb.scale))
+        big = big[:nh, :nw]
+        if (nh, nw) != (h, w):
+            big = zoom(big, (h / nh, w / nw), order=1)
+        return big
+
+    def masks(self, emb: Embedding, points, labels):
+        """Um pedido (vários pontos). Devolve (máscaras (4, h, w) bool, notas (4,), logits)."""
+        low, iou = self.low_res(emb, np.asarray(points, np.float32)[None], np.asarray(labels, np.float32)[None])
+        logits = np.stack([self.upscale(emb, m) for m in low[0]])
+        return logits > 0.0, iou[0], logits

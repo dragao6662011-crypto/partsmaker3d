@@ -56,6 +56,10 @@ def find_base(m, lo, hi):
     a0 = float(np.median(areas[:3]))
     if a0 <= 0:
         return None
+    # base é uma placa: uma peça só embaixo. Dois sapatos apoiados no chão não são base.
+    big = [r for r in m.slice(float(zs[1])).decompose() if r.area() > 0.05 * a0]
+    if len(big) != 1:
+        return None
     idx = np.nonzero(areas < 0.5 * a0)[0]
     if len(idx) == 0:
         return None

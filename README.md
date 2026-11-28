@@ -104,8 +104,11 @@ geometria fixa (a folga mudaria de tamanho), e o programa deixa de tratá-los co
 Selecione o personagem e clique em **Separar em partes** (atalho **K**). Serve para qualquer
 personagem de pé (Funko, boneco, figura).
 
-1. **O programa já pinta cada parte de uma cor**: cabeça (com o cabelo), corpo, braços, pernas, base
-   e acessórios soltos. Se alguma parte não aparece com clareza (braço colado ao corpo, personagem
+1. **O programa já pinta cada parte de uma cor**. Com a IA (versão para Windows), a sugestão vem no
+   formato mais comum para imprimir: **Cabeça** (com o cabelo), **Corpo** (com os braços e o que eles
+   seguram), **Pernas** (calça e sapatos juntos) e **Base** (só se houver uma placa embaixo), com as
+   bordas conferidas pela IA olhando o modelo de 11 ângulos (até 1 minuto em modelos grandes). Sem a
+   IA, a geometria separa cabeça, corpo, braços, pernas, base e acessórios soltos. Se alguma parte não aparece com clareza (braço colado ao corpo, personagem
    sentado ou de vestido), ela não é inventada e o painel avisa.
 2. **Confira e corrija**. O botão esquerdo pinta com a cor escolhida na lista e o botão direito gira o modelo.
    * **Pincel**: pinta onde você arrasta; o tamanho é ajustável e ele não vaza para o outro lado de
@@ -122,13 +125,12 @@ personagem de pé (Funko, boneco, figura).
      atual e, se não der para pintar, explica o motivo em vez de não fazer nada. Para pontas (mão, pé, bico do
      chapéu), marque "Contorno até a ponta", clique no limite e depois do lado que quer pintar. Na
      hora de separar, a peça é cortada exatamente nesse plano, reto e simétrico. Esc cancela.
-   * **Clique IA**: clique numa parte (cabelo, chapéu, braço, sapato, acessório) e a IA a reconhece
-     inteira, inclusive o lado de trás, e pinta com a cor escolhida. Clicar de novo no mesmo lugar troca
-     para uma região maior (ex.: só o cabelo → cabeça com cabelo). A IA é o MobileSAM (aberto, Apache
-     2.0): roda no seu computador, sem internet, e vem dentro do executável (+44 MB). Ao abrir a tela,
-     ela olha o modelo de 11 ângulos em segundo plano (de 10 a 25 s) e ajusta as bordas das partes
-     sugeridas ao que aparece no modelo; Ctrl+Z volta para as bordas anteriores. Cada clique leva de
-     1 a 3 s.
+   * **Clique IA**: clique numa parte (calça, cabelo, braço, sapato, objeto na mão) e a IA a reconhece
+     inteira, inclusive o lado de trás, e pinta com a cor escolhida. Ela usa o ângulo que você está vendo
+     (de frente, a calça aparece inteira) e nunca pega o boneco todo. Clicar de novo no mesmo lugar troca
+     o tamanho: numa perna, o segundo clique junta a outra perna (calça inteira); depois vem a região
+     maior. A IA é o MobileSAM (aberto, Apache 2.0): roda no seu computador, sem internet, e vem dentro
+     do executável (+44 MB). Cada clique leva de 2 a 4 s em modelos de 1,5 milhão de faces.
    * **Apagar**: a área volta para a parte vizinha. **Desfazer/Refazer** (Ctrl+Z / Ctrl+Y) por pincelada.
    * **+ Nova cor** cria mais peças (vaso, chapéu, espada…); duplo clique no nome renomeia.
      **Sugerir de novo** descarta a pintura e reconhece outra vez.
