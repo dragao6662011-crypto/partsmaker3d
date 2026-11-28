@@ -223,3 +223,38 @@ def restore_original(doc: Document) -> None:
     parts = [Part(name=p.name, mesh=tf.scaled(p.mesh, factor) if factor != 1 else p.mesh,
                   color=palette_color(i), source="original") for i, p in enumerate(doc.original_parts)]
     doc.apply("Restaurar original", doc.state.with_parts(parts))
+
+
+# ------------------------------------------------------------------ cortes
+def compute_cut(part: Part, plane):
+    """Calcula o corte (pesado: rodar em segundo plano). Lança CutError."""
+    from ..cutting.plane_cut import cut_mesh
+
+    return cut_mesh(part.mesh, plane)
+
+
+def apply_cut(doc: Document, part_id: str, result) -> tuple[str, str]:
+    """Substitui a peça pelas duas metades, na mesma posição da lista. Retorna os ids."""
+    from ..cutting.plane_cut import side_names
+
+    part = doc.state.part(part_id)
+    if part is None:
+        raise ValueError("Peça não encontrada")
+    if not result.valid:
+        raise ValueError("O corte não passou na validação e não foi aplicado.")
+    pos_name, neg_name = side_names(result.plane)
+    a = Part(name=f"{part.name} - {pos_name}", mesh=result.positive, color=part.color, source="corte por plano")
+    b = Part(name=f"{part.name} - {neg_name}", mesh=result.negative,
+             color=palette_color(len(doc.parts)), source="corte por plano")
+    parts = []
+    for p in doc.parts:
+        parts.extend([a, b] if p.id == part_id else [p])
+    record = {
+        "peca": part.name,
+        "plano": result.plane.to_dict(),
+        "resultado": [a.name, b.name],
+        "verificacoes": {c.label: c.ok for c in result.checks},
+    }
+    state = doc.state.with_parts(parts).with_cuts(list(doc.state.cuts) + [record])
+    doc.apply(f"Cortar {part.name}", state, {"corte": record})
+    return a.id, b.id

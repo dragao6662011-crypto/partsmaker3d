@@ -35,7 +35,7 @@ e qualquer passo pode ser desfeito.
 | VTK + PyVista + pyvistaqt | **Usar** | Visualizador 3D maduro, BSD/MIT, integra direto num widget Qt. |
 | trimesh | **Usar (núcleo)** | Leitura/escrita STL/OBJ/GLB/glTF/PLY/3MF, análise topológica, MIT. |
 | NumPy / SciPy / NetworkX | **Usar** | Base do cálculo; SciPy e NetworkX são usados pelo trimesh para grafos. |
-| Manifold3D | **Etapa 2** | Booleanas e corte por plano robustos e garantidamente fechados (Apache-2.0). Hoje só gera os modelos de teste. |
+| Manifold3D | **Usar (cortes e encaixes)** | Corte por plano e booleanas robustos e garantidamente fechados, em float64 (Apache-2.0). |
 | PyMeshLab | **Não usar por padrão** | Licença GPL-3.0: obrigaria o programa inteiro a ser GPL ao distribuir. Pode virar plugin opcional para reparos pesados. |
 | Open3D | **Não usar** | Pacote pesado (~400 MB) e redundante com trimesh/VTK para o que precisamos. |
 | Blender Python API | **Não usar** | Exigiria o Blender instalado e é GPL. Só como último recurso, fora do processo. |
@@ -105,7 +105,8 @@ partsmaker3d/                 (raiz do repositório)
 │   │   ├── mesh_export.py    checagem final, STL/3MF/OBJ, estrutura de pastas
 │   │   └── transform.py      escala uniforme, rotação, Y→Z
 │   ├── cutting/
-│   │   └── component_detection.py  componentes desconectados
+│   │   ├── component_detection.py  componentes desconectados
+│   │   └── plane_cut.py      corte por plano (Manifold3D), validação, seção do corte
 │   ├── project/
 │   │   ├── document.py       documento aberto
 │   │   ├── history_manager.py desfazer/refazer
@@ -115,6 +116,7 @@ partsmaker3d/                 (raiz do repositório)
 │       ├── main_window.py    janela, menus, barras, fluxo
 │       ├── viewport.py       visualizador 3D
 │       ├── panels.py         ferramentas, peças, malha, histórico
+│       ├── cut_panel.py      controles do corte por plano
 │       ├── dialogs.py        assistente de importação, correção, tamanho, exportação
 │       ├── workers.py        tarefas em segundo plano
 │       └── theme.py          tema escuro e ícones
@@ -125,8 +127,7 @@ partsmaker3d/                 (raiz do repositório)
 └── docs/ARQUITETURA.md
 ```
 
-Pastas previstas nas próximas etapas: `cutting/plane_cut.py`,
-`cutting/region_selection.py` (Etapa 2), `connectors/` (Etapa 3),
+Pastas previstas nas próximas etapas: `cutting/region_selection.py`, `connectors/` (Etapa 3),
 `funko/` (Etapa 4), `assembly/` (Etapas 3-4).
 
 ## 6. Formato de projeto (.pm3d)
@@ -150,8 +151,23 @@ Projeto_Funko/
 | Etapa | Conteúdo | Critério de conclusão |
 |---|---|---|
 | **1. Fundação** (feita) | Interface, visualizador, importação STL/OBJ/GLB/glTF/PLY/3MF, dimensões e escala, análise e correção na importação, salvar/abrir projeto, exportação com checagem final, componentes desconectados, desfazer/refazer | Importar um personagem real e visualizá-lo corretamente |
-| **2. Cortes** | Plano de corte interativo (mover, girar, inclinar, inverter, prévia), corte nos 3 eixos e inclinado com Manifold3D, tampas fechadas, validação das duas peças | Cortar a cabeça e obter duas malhas independentes e válidas |
+| **2. Cortes** (feita) | Plano de corte interativo (mover, girar, inclinar, inverter, prévia), corte nos 3 eixos e inclinado com Manifold3D, tampas fechadas, validação das duas peças | Cortar a cabeça e obter duas malhas independentes e válidas |
 | **3. Encaixes** | Pino cilíndrico/retangular/cônico, cavidade subtraída de verdade, perfis de tolerância (PLA/PETG calibráveis), posicionamento manual e automático. Base para o módulo de encaixes adaptativos (análise da superfície de contato, seleção automática do tipo) | Imprimir cabeça e corpo e montar |
-| **4. Modo Funko** | Sugestão de cortes (pescoço, ombros, quadril) por regras geométricas (seções mais finas), planos coloridos que o usuário arrasta/gira/apaga, aprovação antes de cortar | Preparar um Funko completo |
+| **4. Modo Funko** | Corte por seleção de regiões (pincel, expandir, reduzir, inverter), sugestão de cortes (pescoço, ombros, quadril) por regras geométricas (seções mais finas), planos coloridos que o usuário arrasta/gira/apaga, aprovação antes de cortar | Preparar um Funko completo |
 | **5. Automação** | Reconhecimento assistido, sugestões inteligentes; IA opcional e sempre com aprovação | - |
 | **6. Finalização** | Reparos avançados, exportação em lote, desempenho, instalador Windows (PyInstaller) | - |
+
+## 8. Etapa 2: como o corte funciona
+
+1. O painel gera um plano a partir de eixo base, posição (mm) e duas inclinações
+   (`plane_from_controls`). Arrastar o plano no 3D faz o caminho inverso
+   (`controls_from_plane`), então painel e 3D ficam sempre sincronizados.
+2. A prévia usa um recorte rápido só para exibição (VTK), sem tocar no projeto.
+3. Ao confirmar, a peça é convertida para Manifold3D em float64 e dividida com
+   `split_by_plane`, que fecha as duas superfícies de corte.
+4. `validate_cut` confere separação, tampas fechadas, soma dos volumes (tolerância 0,1%)
+   e escala. Só então `apply_cut` troca a peça pelas duas metades, num único passo do histórico,
+   e grava o plano em `cortes` no projeto.
+5. Malha aberta não é cortada: o usuário é convidado a corrigir antes (corrigir e cortar em um clique).
+6. Se o plano passa por mais de uma região (por exemplo, pescoço e braços), a parte fica com
+   pedaços soltos e o programa avisa; "Separar componentes" transforma cada pedaço em peça.

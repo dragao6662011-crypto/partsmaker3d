@@ -25,6 +25,7 @@ def to_polydata(mesh) -> pv.PolyData:
 
 class Viewport(QWidget):
     part_clicked = Signal(object)  # id da peça ou None
+    plane_moved = Signal(object, object)  # normal, origem (arrastado pelo usuário no 3D)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -51,6 +52,12 @@ class Viewport(QWidget):
         iren.add_observer("LeftButtonPressEvent", self._on_press)
         iren.add_observer("LeftButtonReleaseEvent", self._on_release)
         self._picker = None
+        # modo de corte
+        self._cut_part_id: str | None = None
+        self._cut_polydata = None
+        self._cut_colors = ((0.8, 0.8, 0.8), (0.4, 0.6, 0.9))
+        self._plane_widget = None
+        self._setting_widget = False
 
     # --------------------------------------------------------------- cena
     def _add_lights(self) -> None:
@@ -80,7 +87,7 @@ class Viewport(QWidget):
                 self._actors[p.id] = actor
                 self._meshes[p.id] = id(p.mesh)
             actor = self._actors[p.id]
-            actor.SetVisibility(bool(p.visible))
+            actor.SetVisibility(bool(p.visible) and p.id != self._cut_part_id)
             self._colors[p.id] = p.color
             self._apply_color(p.id)
         bounds = self._scene_bounds(parts)
@@ -207,6 +214,9 @@ class Viewport(QWidget):
         self._press_pos = obj.GetEventPosition()
 
     def _on_release(self, obj, _evt):
+        if self._cut_part_id is not None:
+            self._press_pos = None
+            return  # no modo de corte o clique serve para arrastar o plano
         if self._press_pos is None:
             return
         x0, y0 = self._press_pos
@@ -232,6 +242,84 @@ class Viewport(QWidget):
             if a is actor:
                 return pid
         return None
+
+    # ----------------------------------------------------------- corte
+    @property
+    def in_cut_mode(self) -> bool:
+        return self._cut_part_id is not None
+
+    def enter_cut_mode(self, part, plane, other_color) -> None:
+        self.exit_cut_mode(render=False)
+        self._cut_part_id = part.id
+        self._cut_polydata = to_polydata(part.mesh)
+        self._cut_colors = (part.color, other_color)
+        actor = self._actors.get(part.id)
+        if actor is not None:
+            actor.SetVisibility(False)
+        lo, hi = part.mesh.bounds
+        pad = (hi - lo) * 0.15 + 1e-6
+        bounds = [lo[0] - pad[0], hi[0] + pad[0], lo[1] - pad[1], hi[1] + pad[1], lo[2] - pad[2], hi[2] + pad[2]]
+        self._plane_widget = self.plotter.add_plane_widget(
+            self._on_widget, normal=tuple(plane.n), origin=tuple(plane.o), bounds=bounds, factor=1.0,
+            color="#ffb347", implicit=True, normal_rotation=True, origin_translation=True,
+            outline_translation=False, interaction_event="always", outline_opacity=0.0, test_callback=False,
+        )
+        w = self._plane_widget
+        if hasattr(w, "SetDrawPlane"):
+            w.SetDrawPlane(True)
+        if hasattr(w, "GetPlaneProperty"):
+            w.GetPlaneProperty().SetOpacity(0.22)
+            w.GetPlaneProperty().SetColor(1.0, 0.7, 0.3)
+        if hasattr(w, "GetSelectedPlaneProperty"):
+            w.GetSelectedPlaneProperty().SetOpacity(0.32)
+            w.GetSelectedPlaneProperty().SetColor(1.0, 0.75, 0.35)
+        self.update_cut_preview(plane, True)
+
+    def _on_widget(self, normal, origin):
+        if self._setting_widget:
+            return
+        self.plane_moved.emit(np.asarray(normal, float), np.asarray(origin, float))
+
+    def set_cut_plane(self, plane) -> None:
+        """Move o plano 3D para refletir os controles do painel."""
+        if self._plane_widget is None:
+            return
+        self._setting_widget = True
+        try:
+            self._plane_widget.SetNormal(*[float(x) for x in plane.n])
+            self._plane_widget.SetOrigin(*[float(x) for x in plane.o])
+        finally:
+            self._setting_widget = False
+
+    def update_cut_preview(self, plane, show: bool) -> None:
+        p = self.plotter
+        for name in ("cut-pos", "cut-neg", "cut-whole"):
+            p.remove_actor(name, render=False)
+        if self._cut_polydata is None:
+            return
+        if show:
+            neg, pos = self._cut_polydata.clip(normal=tuple(plane.n), origin=tuple(plane.o), return_clipped=True)
+            for name, mesh, color in (("cut-pos", pos, self._cut_colors[0]), ("cut-neg", neg, self._cut_colors[1])):
+                if mesh.n_points:
+                    p.add_mesh(mesh, color=color, name=name, smooth_shading=True, split_sharp_edges=True,
+                               specular=0.25, pickable=False, render=False, reset_camera=False)
+        else:
+            p.add_mesh(self._cut_polydata, color=self._cut_colors[0], name="cut-whole", smooth_shading=True,
+                       split_sharp_edges=True, pickable=False, render=False, reset_camera=False)
+        p.render()
+
+    def exit_cut_mode(self, render: bool = True) -> None:
+        if self._plane_widget is not None:
+            self.plotter.clear_plane_widgets()
+            self._plane_widget = None
+        for name in ("cut-pos", "cut-neg", "cut-whole"):
+            self.plotter.remove_actor(name, render=False)
+        if self._cut_part_id and self._cut_part_id in self._actors:
+            self._actors[self._cut_part_id].SetVisibility(True)
+        self._cut_part_id = None
+        self._cut_polydata = None
+        if render:
+            self.plotter.render()
 
     def close(self):
         try:
