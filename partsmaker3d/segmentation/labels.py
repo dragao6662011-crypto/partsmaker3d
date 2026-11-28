@@ -134,3 +134,35 @@ def paint_mesh(mesh: trimesh.Trimesh) -> trimesh.Trimesh:
     if not out.is_watertight and mesh.is_watertight:
         return mesh  # segurança: nunca piorar a malha
     return out
+
+
+def clean_specks(mesh: trimesh.Trimesh, labels: np.ndarray, csr, keep_ratio: float = 0.05) -> int:
+    """Pontinhos soltos de uma cor (sobras do pincel) voltam para a cor em volta.
+
+    Um pedaço de uma cor que é bem menor que o maior pedaço da mesma cor (menos de 5%)
+    é considerado sobra. Partes de verdade com dois pedaços parecidos (as duas pernas
+    pintadas com a mesma cor) não são afetadas. Devolve quantas faces mudaram.
+    """
+    from scipy.sparse.csgraph import connected_components as _cc
+    adj = mesh.face_adjacency
+    same = labels[adj[:, 0]] == labels[adj[:, 1]]
+    e = adj[same]
+    n = len(labels)
+    g = coo_matrix((np.ones(len(e)), (e[:, 0], e[:, 1])), shape=(n, n))
+    _, comp = _cc(g, directed=False)
+    area = np.bincount(comp, weights=mesh.area_faces)
+    changed = 0
+    for lab in np.unique(labels[labels >= 0]):
+        comps = np.unique(comp[labels == lab])
+        if len(comps) < 2:
+            continue
+        big = area[comps].max()
+        small = comps[area[comps] < keep_ratio * big]
+        if len(small):
+            mask = np.isin(comp, small) & (labels == lab)
+            labels[mask] = -1
+            changed += int(mask.sum())
+    if changed:
+        fill_unassigned(labels, csr)
+    return changed
+

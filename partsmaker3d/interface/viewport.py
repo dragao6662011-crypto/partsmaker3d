@@ -671,18 +671,23 @@ class Viewport(QWidget):
     def _paint_tick(self) -> None:
         """Processa o último movimento do mouse (os intermediários são descartados)."""
         pending, self._pending_move = self._pending_move, None
-        if pending is not None:
-            x, y, stroke = pending
-            if stroke in ("retangulo", "laco"):
-                self._draw_lasso(stroke)
-            elif self._paint_tool in ("pincel", "inteligente"):
-                face, pt = self.pick_paint(x, y)
-                if face is not None and stroke in ("pincel", "inteligente"):
-                    self.paint_dragged.emit(face, pt)
-                self._move_cursor(pt)
-        if self._needs_render:
-            self._needs_render = False
-            self.plotter.render()
+        try:
+            if pending is not None:
+                x, y, stroke = pending
+                if stroke in ("retangulo", "laco"):
+                    self._draw_lasso(stroke)
+                elif self._paint_tool in ("pincel", "inteligente"):
+                    face, pt = self.pick_paint(x, y)
+                    # o cursor anda primeiro: se a pintura falhar, ele continua seguindo o mouse
+                    self._move_cursor(pt)
+                    if face is not None and stroke in ("pincel", "inteligente"):
+                        self.paint_dragged.emit(face, pt)
+        except Exception:  # noqa: BLE001
+            log.exception("falha ao processar o movimento do pincel")
+        finally:
+            if self._needs_render:
+                self._needs_render = False
+                self.plotter.render()
 
     def _move_cursor(self, pt) -> None:
         if pt is None:
@@ -707,6 +712,14 @@ class Viewport(QWidget):
                 self.AddObserver("MouseMoveEvent", self._move)
                 self.AddObserver("RightButtonPressEvent", self._right_down)
                 self.AddObserver("RightButtonReleaseEvent", lambda o, e: self.OnLeftButtonUp())
+                self.AddObserver("LeaveEvent", self._leave)
+
+            def _leave(self, obj, evt):
+                # o mouse saiu da janela no meio da pincelada: encerra (o botão pode ser solto fora)
+                if view._stroke in ("pincel", "inteligente"):
+                    self._left_up(obj, evt)
+                view._cursor_actor.SetVisibility(False)
+                view.request_render()
 
             def _pos(self):
                 return self.GetInteractor().GetEventPosition()
@@ -716,6 +729,10 @@ class Viewport(QWidget):
                 self.OnLeftButtonDown()
 
             def _left_down(self, obj, evt):
+                if view._stroke is not None:
+                    # a soltura anterior se perdeu (duplo clique rápido, botão solto fora da
+                    # janela): fecha a pincelada antiga antes de começar outra
+                    self._left_up(obj, evt)
                 tool = view._paint_tool
                 if tool == "girar":
                     self.OnLeftButtonDown()
@@ -767,9 +784,12 @@ class Viewport(QWidget):
                     view._pending_move = (x, y, None)  # só o cursor
                 self.OnMouseMove()
 
-        self._old_style = self.plotter.iren.interactor.GetInteractorStyle()
+        # Pelo próprio PyVista (iren.style), não direto no VTK: um duplo clique faz o PyVista
+        # reaplicar "o estilo dele", e antes isso trocava o pincel pela rotação comum
+        # (a bolinha do pincel parava de seguir o mouse).
+        self._old_style = self.plotter.iren.style
         self._paint_style = PaintStyle()
-        self.plotter.iren.interactor.SetInteractorStyle(self._paint_style)
+        self.plotter.iren.style = self._paint_style
 
     def _draw_lasso(self, tool) -> None:
         pts = list(self._poly_points)
@@ -812,7 +832,7 @@ class Viewport(QWidget):
             self.plotter.remove_actor(name, render=False)
         self._lasso_actor = None
         if getattr(self, "_old_style", None) is not None:
-            self.plotter.iren.interactor.SetInteractorStyle(self._old_style)
+            self.plotter.iren.style = self._old_style
             self._old_style = None
         pid = self._paint_part
         if pid in self._actors:

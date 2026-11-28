@@ -18,9 +18,10 @@ from scipy.sparse import coo_matrix
 from scipy.sparse.csgraph import connected_components
 from scipy.spatial import cKDTree
 
-from ..connectors.shapes import to_manifold
+from ..connectors.shapes import to_manifold, to_trimesh
 from ..cutting.plane_cut import CutError
-from .labels import Segmentation, fill_unassigned, face_adjacency_lists
+from .labels import Segmentation, clean_specks, fill_unassigned, face_adjacency_lists
+from .surface_cut import SurfaceJoint, split_along_paint
 from .slab import GAP, Slab, cut_with_slabs, hull_section, local_section, section_regions
 
 
@@ -29,6 +30,7 @@ class Boundary:
     a: int
     b: int
     vertices: np.ndarray  # índices dos vértices do contorno
+    edges: np.ndarray | None = None  # pares de vértices (arestas do contorno)
 
 
 @dataclass
@@ -68,10 +70,11 @@ def boundaries(mesh: trimesh.Trimesh, labels: np.ndarray, min_vertices: int = 3)
         n = len(verts)
         g = coo_matrix((np.ones(len(inv)), (inv[:, 0], inv[:, 1])), shape=(n, n))
         k, comp = connected_components(g, directed=False)
+        ecomp = comp[inv[:, 0]]
         for c in range(k):
             vs = verts[comp == c]
             if len(vs) >= min_vertices:
-                out.append(Boundary(a, b, vs))
+                out.append(Boundary(a, b, vs, sel[ecomp == c]))
     return out
 
 
@@ -109,11 +112,16 @@ def _snap_to_hint(seg: Segmentation, boundary: Boundary, origin, normal):
     return None
 
 
-def plan_slabs(mesh: trimesh.Trimesh, seg: Segmentation, manifold=None) -> tuple[list[Slab], list[str]]:
+def plan_slabs(mesh: trimesh.Trimesh, seg: Segmentation, manifold=None):
+    """Lâminas planas para as fronteiras que são uma ligação plana.
+
+    Devolve (lâminas, avisos, fronteiras que não servem para corte plano).
+    """
     m = manifold if manifold is not None else to_manifold(mesh)
     labels = seg.labels
     notes = []
     slabs = []
+    rejected = []
     for bd in boundaries(mesh, labels):
         pts = mesh.vertices[bd.vertices]
         origin, normal, flat = fit_plane(pts)
@@ -128,6 +136,7 @@ def plan_slabs(mesh: trimesh.Trimesh, seg: Segmentation, manifold=None) -> tuple
         hull = hull_section(loop2d)
         hull_area = float(hull.area())
         if hull_area < 0.05:
+            rejected.append(bd)
             continue
         regions = section_regions(cs)
         chosen = [r for r in regions if (r ^ hull).area() >= 0.5 * r.area()]
@@ -135,21 +144,18 @@ def plan_slabs(mesh: trimesh.Trimesh, seg: Segmentation, manifold=None) -> tuple
             best = max(regions, key=lambda r: (r ^ hull).area())
             if (best ^ hull).area() >= 0.4 * hull_area and best.area() <= 3.0 * hull_area:
                 chosen = [best]
-        names = (seg.parts[bd.a].name, seg.parts[bd.b].name)
         if not chosen:
-            notes.append(f"A fronteira entre {names[0]} e {names[1]} não envolve uma ligação "
-                         "(parece uma mancha pintada na superfície); ela foi ignorada.")
+            rejected.append(bd)  # não é um anel plano: segue a pintura (surface_cut)
             continue
         total = sum(r.area() for r in chosen)
         if total > 3.0 * hull_area and snapped is None:
-            notes.append(f"A fronteira entre {names[0]} e {names[1]} não dá a volta completa na ligação; "
-                         "pinte o contorno inteiro para separar ali.")
+            rejected.append(bd)
             continue
         fp = chosen[0]
         for r in chosen[1:]:
             fp = fp + r
         slabs.append(Slab(origin, normal, fp, bd.a, bd.b))
-    return slabs, notes
+    return slabs, notes, rejected
 
 
 def _cap_mask(comp: trimesh.Trimesh, slabs) -> np.ndarray:
@@ -161,33 +167,106 @@ def _cap_mask(comp: trimesh.Trimesh, slabs) -> np.ndarray:
     return mask
 
 
+def _transfer_labels(piece: trimesh.Trimesh, mesh: trimesh.Trimesh, labels: np.ndarray, tree, slabs) -> np.ndarray:
+    """Cor de cada face de um pedaço já cortado pelas lâminas (pela face original mais próxima)."""
+    _, idx = tree.query(piece.triangles_center)
+    lab = labels[idx].copy()
+    cen, fn = piece.triangles_center, piece.face_normals
+    for s in slabs:
+        n = np.asarray(s.normal, float) / np.linalg.norm(s.normal)
+        cap = (np.abs((cen - s.origin) @ n) < GAP) & (np.abs(fn @ n) > 0.99)
+        # a tampa do lado "a" aponta para "b" (-n) e vice-versa
+        lab[cap & (fn @ n < 0)] = s.a
+        lab[cap & (fn @ n > 0)] = s.b
+    return lab
+
+
+def _split_rest(mesh, seg, comps, slabs):
+    tree = cKDTree(mesh.triangles_center)
+    out, joints, notes = [], [], []
+    stains, failed = set(), set()
+    for piece in comps:
+        lab = _transfer_labels(piece, mesh, seg.labels, tree, slabs)
+        csr = face_adjacency_lists(piece)
+        clean_specks(piece, lab, csr)
+        bds = boundaries(piece, lab)
+        if not bds:
+            out.append(piece)
+            continue
+        sp = split_along_paint(piece, lab, np.vstack([bd.edges for bd in bds]))
+        stains |= set(sp.stains)
+        failed |= set(sp.failed)
+        ms = [to_manifold(p) for p in sp.pieces]
+        if len(sp.pieces) > 1 and all(x.status().name == "NoError" and not x.is_empty() for x in ms):
+            out += [to_trimesh(c) for x in ms for c in x.decompose() if c.volume() > 1e-6]
+            joints += sp.joints
+        else:
+            out.append(piece)
+            if len(sp.pieces) > 1:
+                failed |= {tuple(sorted((bd.a, bd.b))) for bd in bds}
+    name = lambda i: seg.parts[i].name  # noqa: E731
+    for a, b in sorted(failed):
+        notes.append(f"Não foi possível seguir a fronteira entre {name(a)} e {name(b)}; confira a pintura ali.")
+    for a, b in sorted(stains - failed):
+        notes.append(f"Uma mancha de {name(a)} sobre {name(b)} (ou o contrário) não envolve nenhuma ligação; "
+                     "ali não foi cortado.")
+    # junta as aberturas do mesmo par de cores numa ligação só
+    merged = {}
+    for j in joints:
+        k = tuple(sorted((j.a, j.b)))
+        n = j.normal if j.a == k[0] else -j.normal
+        if k in merged:
+            o, nn, ar = merged[k]
+            merged[k] = (o + j.origin * j.area, nn + n * j.area, ar + j.area)
+        else:
+            merged[k] = (j.origin * j.area, n * j.area, j.area)
+    out_joints = []
+    for (a, b), (o, nn, ar) in merged.items():
+        if np.linalg.norm(nn) < 1e-9:
+            continue
+        out_joints.append(SurfaceJoint(a, b, o / ar, nn / np.linalg.norm(nn), ar))
+        notes.append(f"{name(a)} e {name(b)}: a ligação não é plana (ex.: cabelo encostado no corpo), então o "
+                     "corte seguiu exatamente a sua pintura.")
+    return out, out_joints, notes
+
+
 def split_by_labels(mesh: trimesh.Trimesh, seg: Segmentation) -> SplitResult:
     """Separa a malha conforme as cores (pesado: rodar em segundo plano)."""
     seg = seg.copy()
     csr = face_adjacency_lists(mesh)
     fill_unassigned(seg.labels, csr)
+    clean_specks(mesh, seg.labels, csr)
     m = to_manifold(mesh)
     if m.status().name != "NoError" or m.is_empty():
         raise CutError("A malha não é um sólido fechado. Corrija a malha antes de separar.", needs_repair=True)
-    slabs, notes = plan_slabs(mesh, seg, m)
+    slabs, notes, rejected = plan_slabs(mesh, seg, m)
     comps = cut_with_slabs(m, slabs)
+    surface_joints = []
+    if rejected:
+        # Ligações que não são planas (cabelo encostado no corpo, pés afundados na base...):
+        # depois das lâminas, cada pedaço que ainda mistura cores é aberto seguindo
+        # exatamente a pintura (ver surface_cut.py).
+        comps, surface_joints, more = _split_rest(mesh, seg, comps, slabs)
+        notes += more
     # cada pedaço vai para a cor que mais aparece nele (por área)
     tree = cKDTree(mesh.triangles_center)
-    orig_area = mesh.area_faces
+    far = float(np.percentile(mesh.edges_unique_length, 99)) * 1.5
     by_label: dict[int, list] = {}
     mixed = set()
     for comp in comps:
-        _, idx = tree.query(comp.triangles_center)
+        dist, idx = tree.query(comp.triangles_center)
         lab = seg.labels[idx]
         w = comp.area_faces.copy()
         w[_cap_mask(comp, slabs)] = 0.0  # tampas do corte não votam
+        w[dist > far] = 0.0  # tampas do corte pela pintura (longe da superfície original)
+        if w.sum() <= 0:
+            w = comp.area_faces.copy()
         votes = np.bincount(lab, weights=w, minlength=len(seg.parts))
         order = np.argsort(votes)[::-1]
         win = int(order[0])
         if len(order) > 1 and votes[order[1]] > 0.15 * votes.sum():
             mixed.add(tuple(sorted((win, int(order[1])))))
         by_label.setdefault(win, []).append(comp)
-    del orig_area
     for a, b in sorted(mixed):
         notes.append(f"{seg.parts[a].name} e {seg.parts[b].name} continuam ligados em algum ponto que a "
                      "pintura não fecha (ex.: cabelo encostando no ombro). Pinte o contorno dessa ligação.")
@@ -205,7 +284,24 @@ def split_by_labels(mesh: trimesh.Trimesh, seg: Segmentation) -> SplitResult:
     joints = []
     for s in slabs:
         if s.a in names and s.b in names and s.a != s.b:
-            joints.append((names[s.a], names[s.b], s.to_dict()))
+            n = np.asarray(s.normal, float) / np.linalg.norm(s.normal)
+            same = any({a, b} == {names[s.a], names[s.b]}
+                       and abs(float(n @ np.asarray(pl["normal"]))) > 0.98
+                       and abs(float((np.asarray(pl["origem"]) - s.origin) @ n)) < 1.0
+                       for a, b, pl in joints)
+            if not same:  # dois pés na mesma base, no mesmo plano: uma ligação só
+                joints.append((names[s.a], names[s.b], s.to_dict()))
+    for j in surface_joints:
+        if j.a in names and j.b in names and j.a != j.b:
+            dup = False
+            for s in slabs:
+                if {s.a, s.b} != {j.a, j.b}:
+                    continue
+                n = np.asarray(s.normal, float) / np.linalg.norm(s.normal)
+                if abs(float(n @ j.normal)) > 0.98 and abs(float((j.origin - s.origin) @ n)) < 1.0:
+                    dup = True  # mesmo plano de uma lâmina já listada
+            if not dup:
+                joints.append((names[j.a], names[j.b], j.to_dict()))
     vol = abs(mesh.volume)
     total = sum(abs(p.volume) for _, p, _ in pieces)
     checks = [

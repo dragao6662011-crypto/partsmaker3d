@@ -151,3 +151,40 @@ def test_remove_part_gives_area_to_neighbors(hair):
     k = _names(seg).index("Base")
     seg.remove_part(k, p.csr)
     assert "Base" not in _names(seg) and (seg.labels >= 0).all() and seg.labels.max() < len(seg.parts)
+
+
+def test_hair_glued_to_body_follows_paint():
+    """Cabelo colado nos ombros e nas costas: a fronteira cabeça/corpo não é plana.
+    Antes ela era descartada como "mancha" e o corpo inteiro ia junto com a cabeça."""
+    from scipy.spatial import cKDTree
+    from partsmaker3d.segmentation.labels import PartLabel, Segmentation, paint_mesh
+    groups = mt.funko_hair_fused_groups()
+    names = list(groups)
+    m = paint_mesh(mt.union([p for g in groups.values() for p in g]))
+    c = m.triangles_center
+    # "pinta" cada face com a parte da primitiva mais próxima (como o usuário faria)
+    pts, owner = [], []
+    for i, n in enumerate(names):
+        for p in groups[n]:
+            q = np.vstack([p.sample(15000, seed=1), p.vertices])
+            pts.append(q)
+            owner.append(np.full(len(q), i))
+    _, idx = cKDTree(np.vstack(pts)).query(c)
+    seg = Segmentation(np.concatenate(owner)[idx].astype(np.int32), [PartLabel(n, (0.5, 0.5, 0.5)) for n in names])
+    res = split_by_labels(m, seg)
+    assert res.valid, [(k.label, k.detail) for k in res.checks]
+    vols = {n: p.volume for n, p, _ in res.pieces}
+    assert set(vols) == set(names)
+    assert vols["Corpo"] > 0.1 * m.volume  # o corpo não sumiu dentro da cabeça
+    assert any("não é plana" in n for n in res.notes)
+    assert not any("Não viraram" in n for n in res.notes)
+    doc = Document()
+    doc.apply("Importar", doc.state.with_parts([Part(name="f", mesh=m, color=(0.8, 0.8, 0.8))]))
+    ops.apply_split(doc, doc.parts[0].id, res)
+    head = [j for j in doc.state.valid_joints() if "Cabeça" in ops.joint_label(doc.state, j)]
+    ok = 0
+    for j in head:
+        an = ops.analyze_joint(doc.state, j["id"])
+        sug, _ = ops.suggest_connectors(doc.state, j["id"], an, base_config(get_profile("PLA")))
+        ok += bool(sug)
+    assert ok >= 1  # ainda há encaixe possível entre cabeça e corpo

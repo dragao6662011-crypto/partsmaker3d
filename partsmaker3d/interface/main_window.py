@@ -1372,18 +1372,17 @@ class MainWindow(QMainWindow):
         r = self.seg_panel.radius_mm()
         point = np.asarray(point, float)
         # movimento rápido: preenche o caminho entre o ponto anterior e o atual
-        seeds = [(int(face), point)]
+        pts = [point]
         last = getattr(self, "_last_paint_pt", None)
         if last is not None:
             dist = float(np.linalg.norm(point - last))
             steps = int(dist / max(r * 0.5, 1e-6))
             if 0 < steps <= 200:
-                for t in np.linspace(0, 1, steps + 1)[1:-1]:
-                    q = last + (point - last) * t
-                    _, f = self._painter.tree.query(q)
-                    seeds.append((int(f), q))
+                pts += [last + (point - last) * t for t in np.linspace(0, 1, steps + 1)[1:-1]]
         self._last_paint_pt = point
-        faces = np.unique(np.concatenate([self._painter.brush_faces(f, q, r, angle) for f, q in seeds]))
+        _, near = self._painter.tree.query(np.asarray(pts))
+        seeds = np.r_[int(face), np.asarray(near, np.int64)[1:]]
+        faces = self._painter.brush_path(seeds, pts, r, angle)
         self._apply_paint(faces, render=render)
 
     def _apply_paint(self, faces, render=False):

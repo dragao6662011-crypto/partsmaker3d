@@ -247,6 +247,14 @@ pincel → corte seguindo as cores. Módulos em `partsmaker3d/segmentation/`:
   Cada pedaço vai para a cor que mais aparece nele (as tampas do corte não votam). Fronteiras que
   não envolvem uma ligação (mancha pintada na superfície) são ignoradas com aviso; partes que
   continuam ligadas por outro ponto também geram aviso, e o usuário decide se separa assim mesmo.
+* `surface_cut.py`: **corte pela pintura**, para fronteiras que não são um anel plano (cabelo colado
+  no corpo). Depois das lâminas, cada pedaço que ainda mistura cores é aberto ao longo da fronteira
+  pintada; cada abertura vira um ciclo de arestas, fechado com uma tampa (triangulação do contorno
+  projetado no plano médio com `manifold3d.triangulate`, ou leque a partir do centro se a projeção se
+  cruza). A tampa é calculada uma vez por abertura e usada invertida no outro lado, então as peças
+  ficam fechadas e com a mesma face de contato. Um pedaço cuja área pintada é menor que 1,6× a área
+  da tampa é uma mancha na superfície e volta para a cor vizinha. Antes de cortar, `clean_specks`
+  devolve pontinhos soltos (menos de 5% do maior pedaço da mesma cor) para a cor em volta.
 * `brush.py`: pincel (bola ao redor do ponto, só faces ligadas ao ponto clicado), pincel
   inteligente (não cruza arestas com dobra maior que o limite), balde (componente conectado da
   mesma cor até as dobras), retângulo e laço (faces viradas para a câmera dentro do polígono na
@@ -264,7 +272,10 @@ inteira era reenviada à placa de vídeo, a tela redesenhada e o cursor recriado
 * os movimentos do mouse são juntados por um temporizador de 25 ms (no máximo um desenho por tique);
 * o cursor é criado uma vez e só é movido;
 * o `Painter` (vizinhança, ângulos das dobras, árvore KD) é montado em segundo plano;
-* pinceladas rápidas são interpoladas ao longo do caminho para não deixar falhas.
+* pinceladas rápidas são interpoladas ao longo do caminho para não deixar falhas (um só cálculo
+  para o caminho inteiro, `Painter.brush_path`);
+* o estilo de pintura é instalado via `plotter.iren.style` (não direto no VTK): o PyVista reaplica o
+  estilo registrado nele a cada duplo clique, e antes isso trocava o pincel pela rotação comum.
 
 `ops.apply_split` troca a peça pelas novas num único passo do histórico e cria uma junta por ligação.
 As sugestões de encaixe passam por `ops.suggest_connectors`, que gera e valida cada opção e

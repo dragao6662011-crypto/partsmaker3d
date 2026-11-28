@@ -71,7 +71,7 @@ class Painter:
         return True
 
     # ---------------------------------------------------------- seleções
-    def _bfs(self, seed: int, allowed: np.ndarray, max_angle: float | None) -> np.ndarray:
+    def _bfs(self, seed: int, allowed: set, max_angle: float | None) -> set:
         indptr, indices, data = self.csr.indptr, self.csr.indices, self.csr.data
         seen = {seed}
         q = deque([seed])
@@ -79,30 +79,42 @@ class Painter:
             f = q.popleft()
             for k in range(indptr[f], indptr[f + 1]):
                 g = indices[k]
-                if g in seen or not allowed[g]:
+                if g in seen or g not in allowed:
                     continue
                 if max_angle is not None and data[k] > max_angle:
                     continue
                 seen.add(g)
                 q.append(g)
-        return np.fromiter(seen, dtype=np.int64)
+        return seen
 
     def brush_faces(self, face: int, point, radius: float, max_angle: float | None = None) -> np.ndarray:
-        near = np.asarray(self.tree.query_ball_point(np.asarray(point, float), r=float(radius)), dtype=np.int64)
-        if not np.any(near == face):
-            near = np.append(near, face)
+        return self.brush_path([face], [point], radius, max_angle)
+
+    def brush_path(self, faces, points, radius: float, max_angle: float | None = None) -> np.ndarray:
+        """Faces dentro do raio de qualquer ponto do caminho, ligadas a uma das faces clicadas.
+
+        Um só cálculo para o caminho inteiro (movimento rápido do mouse), em vez de um
+        por ponto: o custo não cresce com o número de pontos.
+        """
+        pts = np.asarray(points, float).reshape(-1, 3)
+        seeds = np.unique(np.asarray(faces, dtype=np.int64))
+        lists = self.tree.query_ball_point(pts, r=float(radius))
+        near = np.unique(np.concatenate([np.asarray(x, np.int64) for x in lists] + [seeds]))
         if len(near) <= 256:
-            allowed = np.zeros(len(self.centers), bool)
-            allowed[near] = True
-            return self._bfs(int(face), allowed, max_angle)
-        # muitas faces: componente conectado vetorizado (rápido mesmo com pincel grande)
+            allowed = set(near.tolist())
+            out = set()
+            for f in seeds.tolist():
+                if f not in out:
+                    out |= self._bfs(int(f), allowed, max_angle)
+            return np.fromiter(out, dtype=np.int64)
+        # muitas faces: componentes conectados vetorizados (rápido mesmo com pincel grande)
         sub = self.csr[near][:, near].tocsr()
         if max_angle is not None:
             sub.data[sub.data > max_angle] = 0
             sub.eliminate_zeros()
         _, comp = connected_components(sub, directed=False)
-        seed = int(np.nonzero(near == face)[0][0])
-        return near[comp == comp[seed]]
+        keep = np.unique(comp[np.searchsorted(near, seeds)])
+        return near[np.isin(comp, keep)]
 
     def bucket_faces(self, face: int, max_angle: float) -> np.ndarray:
         lab = self.seg.labels

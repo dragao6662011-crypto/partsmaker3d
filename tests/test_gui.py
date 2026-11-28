@@ -288,6 +288,27 @@ def test_parts_mode_flow(win, qtbot, models):
     assert (win._painter.seg.labels != before).any()
     win._seg_history(undo=True)
 
+    # cliques seguidos com o pincel inteligente (soltura perdida) não travam o cursor
+    win.seg_panel.set_tool("inteligente")
+    iren = win.viewport.plotter.iren.interactor
+    def ev(name, x, y):
+        iren.SetEventInformation(x, y, 0, 0, chr(0), 1 if name == "LeftButtonPressEvent" else 0, None)
+        iren.InvokeEvent(name)
+    ev("LeftButtonPressEvent", w // 2, h // 2)
+    ev("LeftButtonPressEvent", w // 2, h // 2)  # segundo clique sem a soltura do primeiro
+    ev("LeftButtonReleaseEvent", w // 2, h // 2)
+    assert win.viewport._stroke is None
+    assert iren.GetInteractorStyle() is win.viewport._paint_style  # o duplo clique não troca o pincel
+    for dx in (0, 15):
+        ev("MouseMoveEvent", w // 2 + dx, h // 2)
+        win.viewport._paint_tick()
+    p0 = np.array(win.viewport._cursor_actor.GetPosition())
+    ev("MouseMoveEvent", w // 2 - 15, h // 2 + 10)
+    win.viewport._paint_tick()
+    assert not np.allclose(p0, win.viewport._cursor_actor.GetPosition())  # o cursor segue o mouse
+    while win._painter.undo_stack and (win._painter.seg.labels != before).any():
+        win._seg_history(undo=True)
+
     # cancelar não muda nada
     saved_labels = win._painter.seg.labels.copy()
     win.cancel_parts()

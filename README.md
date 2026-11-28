@@ -129,8 +129,11 @@ personagem de pé (Funko, boneco, figura).
 A pintura continua leve mesmo em modelos com milhões de triângulos: o modelo é dividido em blocos,
 cada pincelada só atualiza os blocos que mudaram e a tela é redesenhada no máximo 40 vezes por segundo.
 
-Se uma fronteira pintada não dá a volta numa ligação (uma mancha no meio do rosto, por exemplo),
-ela é ignorada e o programa avisa antes de separar. O **Corte por plano** continua disponível
+Quando a ligação não é plana (cabelo colado nos ombros e nas costas, pés afundados na base), o corte
+segue **exatamente a sua pintura** nesse trecho, e as duas peças continuam encaixando uma na outra. Onde
+dá, o corte continua plano (melhor para pino). Pontinhos soltos de uma cor, que sobram do pincel, voltam
+para a cor em volta. Uma mancha pintada em cima da superfície (no meio do rosto, por exemplo) não vira
+peça, e o programa avisa antes de separar. O **Corte por plano** continua disponível
 para cortes retos.
 
 ## Como executar no Windows 10/11
