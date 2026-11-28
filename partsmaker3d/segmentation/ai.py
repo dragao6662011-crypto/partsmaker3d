@@ -172,8 +172,8 @@ class AiViews:
             level = self._last[1] + 1
         centers = self.mesh.triangles_center
         p = centers[face]
-        # foto em que o ponto clicado aparece melhor (e de frente)
-        best_k, best_score = None, 0.0
+        # fotos em que o ponto clicado aparece bem (e de frente), da melhor para a pior
+        cands = []
         for k, v in enumerate(self.views):
             xy = v.project(p[None])[0]
             c, r = int(round(xy[0])), int(round(xy[1]))
@@ -181,7 +181,6 @@ class AiViews:
                 continue
             win = v.face_id[max(r - 3, 0):r + 4, max(c - 3, 0):c + 4].ravel()
             if face not in win:
-                n = self.mesh.face_normals[face]
                 if not (win >= 0).any() or np.linalg.norm(centers[win[win >= 0]] - p, axis=1).min() > \
                         3 * np.sqrt(self.mesh.area_faces[face] + 1e-12):
                     continue
@@ -192,24 +191,24 @@ class AiViews:
             if view_dir is not None:
                 vd = np.asarray(view_dir, float)
                 score = 1.0 + float(vd @ v.direction) / max(np.linalg.norm(vd), 1e-12) + 0.3 * score
-            if score > best_score:
-                best_k, best_score = k, score
-        if best_k is None:
-            return np.zeros(0, np.int64)
-        v = self.views[best_k]
-        xy = v.project(p[None])
-        masks, iou, _ = self.sam.masks(self.emb[best_k], xy, [1])
-        options = []
-        fg = v.face_id >= 0
-        for m in masks[1:]:  # as 3 respostas (menor, média, maior)
-            m = m & fg
-            if m.sum() < 20 or m.sum() > 0.6 * fg.sum():  # o boneco inteiro não é uma parte
-                continue
-            if not any((m ^ o).sum() < 0.05 * m.sum() for o in options):
-                options.append(m)
-        options.sort(key=lambda m: m.sum())
+            cands.append((score, k))
+        options, best_k = [], None
+        for _, k in sorted(cands, reverse=True)[:3]:
+            v = self.views[k]
+            masks, iou, _ = self.sam.masks(self.emb[k], v.project(p[None]), [1])
+            fg = v.face_id >= 0
+            for m in masks[1:]:  # as 3 respostas (menor, média, maior)
+                m = m & fg
+                if m.sum() < 20 or m.sum() > 0.6 * fg.sum():  # o boneco inteiro não é uma parte
+                    continue
+                if not any((m ^ o).sum() < 0.05 * m.sum() for o in options):
+                    options.append(m)
+            if options:  # vista de cima, por exemplo, só mostra "o boneco todo": tenta a próxima
+                best_k = k
+                break
         if not options:
             return np.zeros(0, np.int64)
+        options.sort(key=lambda m: m.sum())
         # níveis: cada resposta da IA e, se a menor for de um lado só (uma perna, um sapato),
         # ela junto com a do outro lado (a calça inteira, o par de sapatos)
         levels = [(0, False)]
