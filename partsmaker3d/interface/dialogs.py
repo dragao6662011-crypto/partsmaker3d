@@ -218,8 +218,10 @@ class RepairResultDialog(QDialog):
         lay = QVBoxLayout(self)
         ok_all = all(r.after.printable for r in results)
         changed = [r for r in results if r.changed]
-        if not changed:
+        if not changed and ok_all:
             lay.addWidget(_headline("Nada precisou ser corrigido."))
+        elif not changed:
+            lay.addWidget(_headline("Não foi possível corrigir automaticamente o que resta. Veja abaixo."))
         elif ok_all:
             lay.addWidget(_headline("Pronto! A malha foi corrigida e está pronta para impressão."))
         else:

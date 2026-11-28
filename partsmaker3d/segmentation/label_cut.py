@@ -12,6 +12,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
+import manifold3d as mf
 import numpy as np
 import trimesh
 from scipy.sparse import coo_matrix
@@ -112,6 +113,50 @@ def _snap_to_hint(seg: Segmentation, boundary: Boundary, origin, normal):
     return None
 
 
+def _paint_plane(mesh, labels, bd: Boundary, pts, origin, normal):
+    """Ajusta o plano à pintura quando a fronteira não é plana (ex.: abas do paletó descendo
+    sobre a calça). Procura o plano que passa pelo maior trecho reto da fronteira (RANSAC) e
+    fica com ele se trocar menos cor pintada que o plano médio. Fronteira plana: não muda nada."""
+    n0 = normal / np.linalg.norm(normal)
+    if len(pts) < 12:
+        return origin, n0
+    edge = float(np.median(mesh.edges_unique_length))
+    tol = 2.0 * edge
+    if float(np.abs((pts - origin) @ n0).max()) <= 3 * tol:
+        return origin, n0  # já é plana
+    rng = np.random.default_rng(0)
+    best, best_in = None, 0
+    for _ in range(300):
+        i = rng.choice(len(pts), 3, replace=False)
+        nn = np.cross(pts[i[1]] - pts[i[0]], pts[i[2]] - pts[i[0]])
+        ln = np.linalg.norm(nn)
+        if ln < 1e-9:
+            continue
+        nn /= ln
+        inl = int((np.abs((pts - pts[i[0]]) @ nn) <= tol).sum())
+        if inl > best_in:
+            best, best_in = (pts[i[0]], nn), inl
+    if best is None or best_in < 0.3 * len(pts):
+        return origin, n0
+    inl = np.abs((pts - best[0]) @ best[1]) <= tol
+    c2, n2, _ = fit_plane(pts[inl])
+    n2 = n2 if n2 @ n0 >= 0 else -n2
+    n2 = n2 / np.linalg.norm(n2)
+
+    cen = mesh.triangles_center
+    rad = float(np.linalg.norm(pts - origin, axis=1).max())
+    sel = ((labels == bd.a) | (labels == bd.b)) & (np.linalg.norm(cen - origin, axis=1) <= 1.3 * rad)
+    lf, wf, cf = labels[sel], mesh.area_faces[sel], cen[sel]
+
+    def violation(o, n):
+        h = (cf - o) @ n
+        return float(wf[(lf == bd.a) & (h < -tol)].sum() + wf[(lf == bd.b) & (h > tol)].sum())
+
+    if violation(c2, n2) < 0.8 * violation(origin, n0):
+        return c2, n2
+    return origin, n0
+
+
 def plan_slabs(mesh: trimesh.Trimesh, seg: Segmentation, manifold=None):
     """Lâminas planas para as fronteiras que são uma ligação plana.
 
@@ -130,6 +175,7 @@ def plan_slabs(mesh: trimesh.Trimesh, seg: Segmentation, manifold=None):
             origin, normal = snapped
         else:
             normal = _orient(mesh, labels, bd, origin, normal)
+            origin, normal = _paint_plane(mesh, labels, bd, pts, origin, normal)
         cs, frame = local_section(m, origin, normal)
         inv = np.linalg.inv(frame)
         loop2d = (np.c_[pts, np.ones(len(pts))] @ inv.T)[:, :2]
@@ -230,14 +276,35 @@ def _split_rest(mesh, seg, comps, slabs):
     return out, out_joints, notes
 
 
-def _slabs_against_paint(mesh, labels, comps, slabs) -> set[int]:
+def _without_thin_flaps(sl: Slab) -> Slab | None:
+    """A mesma lâmina sem as partes finas grudadas na seção (abas, babados): abertura morfológica."""
+    fp = sl.footprint
+    area = float(fp.area())
+    if area <= 0:
+        return None
+    r = float(np.sqrt(area / np.pi))
+    for k in (0.12, 0.2, 0.3):
+        d = k * r
+        opened = fp.offset(-d, mf.JoinType.Round).offset(d, mf.JoinType.Round)
+        regs = [x for x in opened.decompose() if x.area() > 0.05 * area]
+        if not regs:
+            return None
+        main = max(regs, key=lambda x: x.area())
+        if main.area() < 0.3 * area:
+            return None
+        if main.area() < 0.97 * area:  # tirou alguma coisa: usa esta
+            return Slab(sl.origin, sl.normal, main, sl.a, sl.b)
+    return None
+
+
+def _slabs_against_paint(mesh, labels, comps, slabs, tree=None) -> set[int]:
     """Índices das lâminas que deixam área pintada de uma cor no pedaço da outra, longe do plano.
 
     Uma pintura à mão nunca coincide com o plano: a diferença de até algumas fileiras de
     triângulos junto ao corte é normal. Só conta o que fica bem longe do plano."""
     if not slabs:
         return set()
-    tree = cKDTree(mesh.triangles_center)
+    tree = tree if tree is not None else cKDTree(mesh.triangles_center)
     edge = float(np.median(mesh.edges_unique_length))
     far = float(np.percentile(mesh.edges_unique_length, 99)) * 1.5
     tol = max(3.0 * edge, 0.5)
@@ -283,13 +350,26 @@ def split_by_labels(mesh: trimesh.Trimesh, seg: Segmentation) -> SplitResult:
     comps = cut_with_slabs(m, slabs)
     # o corte plano nunca pode mudar a cor pintada: se a lâmina leva para o outro lado um pedaço
     # que foi pintado da outra cor (ex.: abas do paletó sobre a calça), essa ligação segue a pintura
-    bad = _slabs_against_paint(mesh, seg.labels, comps, slabs)
+    ctree = cKDTree(mesh.triangles_center)
+    bad = _slabs_against_paint(mesh, seg.labels, comps, slabs, ctree)
     if bad:
-        keep = [s for i, s in enumerate(slabs) if i not in bad]
         pairs = {frozenset((slabs[i].a, slabs[i].b)) for i in bad}
         rejected += [bd for bd in boundaries(mesh, seg.labels) if frozenset((bd.a, bd.b)) in pairs]
-        slabs = keep
-        comps = cut_with_slabs(m, slabs)
+        # 1ª tentativa: corte plano só no "miolo" da ligação, sem as abas finas da outra cor
+        # (o resto segue a pintura). Assim a ligação continua plana e aceita encaixe.
+        trial = []
+        for i, sl in enumerate(slabs):
+            if i in bad:
+                sl = _without_thin_flaps(sl)
+                if sl is None:
+                    continue
+            trial.append(sl)
+        comps_t = cut_with_slabs(m, trial)
+        still = _slabs_against_paint(mesh, seg.labels, comps_t, trial, ctree)
+        if still:  # nem assim: essas ligações seguem só a pintura
+            trial = [sl for i, sl in enumerate(trial) if i not in still]
+            comps_t = cut_with_slabs(m, trial)
+        slabs, comps = trial, comps_t
     surface_joints = []
     if rejected:
         # Ligações que não são planas (cabelo encostado no corpo, pés afundados na base...):
@@ -298,7 +378,7 @@ def split_by_labels(mesh: trimesh.Trimesh, seg: Segmentation) -> SplitResult:
         comps, surface_joints, more = _split_rest(mesh, seg, comps, slabs)
         notes += more
     # cada pedaço vai para a cor que mais aparece nele (por área)
-    tree = cKDTree(mesh.triangles_center)
+    tree = ctree
     far = float(np.percentile(mesh.edges_unique_length, 99)) * 1.5
     by_label: dict[int, list] = {}
     mixed = set()
@@ -342,13 +422,9 @@ def split_by_labels(mesh: trimesh.Trimesh, seg: Segmentation) -> SplitResult:
                 joints.append((names[s.a], names[s.b], s.to_dict()))
     for j in surface_joints:
         if j.a in names and j.b in names and j.a != j.b:
-            dup = False
-            for s in slabs:
-                if {s.a, s.b} != {j.a, j.b}:
-                    continue
-                n = np.asarray(s.normal, float) / np.linalg.norm(s.normal)
-                if abs(float(n @ j.normal)) > 0.98 and abs(float((j.origin - s.origin) @ n)) < 1.0:
-                    dup = True  # mesmo plano de uma lâmina já listada
+            # já existe uma ligação plana entre as mesmas peças: ela é a que recebe encaixe;
+            # o resto seguiu a pintura (abas, cabelo) e não precisa aparecer como outra ligação
+            dup = any({s.a, s.b} == {j.a, j.b} for s in slabs)
             if not dup:
                 joints.append((names[j.a], names[j.b], j.to_dict()))
     vol = abs(mesh.volume)

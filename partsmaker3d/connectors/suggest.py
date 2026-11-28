@@ -158,6 +158,15 @@ def suggest(analysis: ContactAnalysis, base: JointConfig) -> tuple[list[Suggesti
         if out:
             out[0].recommended = True
             return out, None
+        # pedacinhos de contato (ex.: onde uma aba encosta) não impedem o encaixe na região
+        # principal: usa só as regiões onde cabe pino, se elas forem a maior parte do contato
+        fits = [r for r, p in zip(regions, pins) if p]
+        total = sum(r.area for r in regions)
+        if fits and sum(r.area for r in fits) >= 0.7 * total:
+            import dataclasses
+            sub, msg = suggest(dataclasses.replace(analysis, regions=fits), base)
+            if sub:
+                return sub, msg
         return [], ("Não foi encontrada uma solução segura: alguma região é pequena demais para um "
                     "encaixe com a parede mínima configurada.")
 

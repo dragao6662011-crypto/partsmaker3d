@@ -35,6 +35,7 @@ class RepairOptions:
     remove_degenerate: bool = True
     remove_duplicates: bool = True
     fix_normals: bool = True
+    remove_fins: bool = True
     fill_holes: bool = True
     max_hole_edges: int = 300
     remove_small_fragments: bool = False
@@ -100,6 +101,46 @@ def fill_hole_loops(mesh: trimesh.Trimesh, max_edges: int) -> tuple[trimesh.Trim
     return _rebuild(vertices, faces), filled, large, skipped
 
 
+def remove_fins(mesh: trimesh.Trimesh, max_rounds: int = 20) -> tuple[trimesh.Trimesh, int]:
+    """Tira "aletas": faces soltas penduradas numa aresta que já tem duas faces (aresta
+    não-manifold com borda solta). São sobras comuns de modelos de IA e de malhas unidas."""
+    from .mesh_validation import _edge_keys
+    removed = 0
+    for _ in range(max_rounds):
+        F = np.asarray(mesh.faces)
+        keys = _edge_keys(F, len(mesh.vertices))
+        _, inv, counts = np.unique(keys, return_inverse=True, return_counts=True)
+        per_face = counts[inv].reshape(-1, 3)
+        bad = (per_face > 2).any(axis=1) & (per_face == 1).any(axis=1)
+        if not bad.any():
+            break
+        removed += int(bad.sum())
+        mesh = _rebuild(mesh.vertices, F[~bad])
+    return mesh, removed
+
+
+def _rebuild_nonmanifold_spots(mesh: trimesh.Trimesh, max_edges: int, limit: int = 500):
+    from .mesh_validation import _edge_keys
+    F = np.asarray(mesh.faces)
+    keys = _edge_keys(F, len(mesh.vertices))
+    _, inv, counts = np.unique(keys, return_inverse=True, return_counts=True)
+    per_face = counts[inv].reshape(-1, 3)
+    nm_edges = int((counts > 2).sum())
+    if nm_edges == 0 or nm_edges > limit:
+        return mesh, 0, 0
+    bad = (per_face > 2).any(axis=1)
+    trial = _rebuild(mesh.vertices, F[~bad])
+    trial, _ = remove_fins(trial)
+    trial, filled, _large, _skipped = fill_hole_loops(trial, max_edges)
+    # só aceita se ficou melhor (menos arestas soltas e não-manifold)
+    from .mesh_validation import edge_use_counts
+    before = edge_use_counts(mesh)
+    after = edge_use_counts(trial)
+    if (after != 2).sum() >= (before != 2).sum():
+        return mesh, 0, 0
+    return trial, nm_edges, filled
+
+
 def remove_small_components(mesh: trimesh.Trimesh, ratio: float) -> tuple[trimesh.Trimesh, int]:
     labels = component_labels(mesh)
     small = fragment_mask(mesh, labels, ratio)
@@ -156,6 +197,12 @@ def repair_mesh(mesh: trimesh.Trimesh, options: RepairOptions | None = None, nam
         if removed:
             actions.append(f"Removidos {removed} fragmento(s) solto(s) minúsculo(s)")
 
+    if opts.remove_fins:
+        work, fins = remove_fins(work)
+        if fins:
+            actions.append(f"Removidas {fins} face(s) solta(s) presa(s) em arestas com mais de duas faces "
+                           "(geometria não-manifold)")
+
     if opts.fill_holes:
         work, filled, large, skipped = fill_hole_loops(work, opts.max_hole_edges)
         if filled:
@@ -167,6 +214,12 @@ def repair_mesh(mesh: trimesh.Trimesh, options: RepairOptions | None = None, nam
             )
         if skipped:
             actions.append(f"{skipped} buraco(s) com formato irregular não fechado(s) por segurança")
+
+    if opts.remove_fins and opts.fill_holes:
+        # o que restou de não-manifold (poucas arestas): tira as faces em volta e fecha o buraco
+        work, n_nm, n_filled = _rebuild_nonmanifold_spots(work, opts.max_hole_edges)
+        if n_nm:
+            actions.append(f"Refeita a superfície em {n_nm} ponto(s) não-manifold ({n_filled} buraco(s) fechado(s))")
 
     if opts.fix_normals:
         was_consistent = bool(work.is_winding_consistent)

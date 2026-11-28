@@ -314,3 +314,15 @@ def test_split_never_repaints_overlapping_jacket():
     d, idx = cKDTree(c).query(pants_piece.triangles_center)
     wrong = (lab[idx] == 0) & (d < 0.3)
     assert pants_piece.area_faces[wrong].sum() < 1.0  # nada do terno (abas) na calça
+    # o corte é reto na linha da pintura (não segue os triângulos) e aceita encaixe
+    planar = [pl for a, b, pl in res.joints if not pl.get("superficie")]
+    assert planar and abs(planar[0]["normal"][2]) > 0.99 and abs(planar[0]["origem"][2] - 24.0) < 0.5
+    doc = Document()
+    doc.apply("Importar", doc.state.with_parts([Part(name="f", mesh=m, color=(0.8, 0.8, 0.8))]))
+    ops.apply_split(doc, doc.parts[0].id, res)
+    ok = 0
+    for j in doc.state.valid_joints():
+        an = ops.analyze_joint(doc.state, j["id"])
+        sug, _ = ops.suggest_connectors(doc.state, j["id"], an, base_config(get_profile("PLA")))
+        ok += bool(sug)
+    assert ok >= 1
