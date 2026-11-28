@@ -9,7 +9,7 @@ pytest.importorskip("pytestqt")
 if not os.environ.get("DISPLAY") and os.name != "nt":
     pytest.skip("sem display", allow_module_level=True)
 
-from PySide6.QtCore import QThreadPool  # noqa: E402
+from PySide6.QtCore import QThreadPool, Qt  # noqa: E402
 
 from partsmaker3d.interface.main_window import MainWindow  # noqa: E402
 from partsmaker3d.project.operations import ImportOptions  # noqa: E402
@@ -232,3 +232,42 @@ def test_profiles_dialog_and_calibration(win, tmp_path):
     assert mine and abs(mine[0].slide_clearance - 0.22) < 1e-9
     paths = ProfilesDialog(win).export_calibration(str(tmp_path))
     assert len(paths) == 2 and all(trimesh.load(p).is_watertight for p in paths)
+
+
+def test_funko_mode_flow(win, qtbot, models):
+    win.ask_import_options = lambda r, reps: ImportOptions(y_up_to_z_up=True, target_height_mm=100)
+    notes = []
+    win.show_cut_notes = lambda n: notes.extend(n)
+    win.open_model(str(models / "boneco_teste.glb"))
+    wait_idle(qtbot, win)
+    assert win.a_funko.isEnabled()
+    win.start_funko()
+    wait_idle(qtbot, win)
+    assert win.funko_dock.isVisible() and not win.a_export.isEnabled()
+    keys = [c.key for c in win.funko_panel.plan.cuts]
+    assert keys == ["cabeca", "braco_dir", "braco_esq", "pernas"]
+    assert len(win.viewport._guide_names) == 8
+
+    # desligar um corte e ajustar outro
+    win.funko_panel.list.item(2).setCheckState(Qt.Unchecked)
+    assert len(win.viewport._guide_names) == 6
+    win.funko_panel.list.setCurrentRow(0)
+    win.funko_panel.position.setValue(win.funko_panel.position.value() - 1.0)
+
+    # cancelar não muda nada
+    win.cancel_funko()
+    assert len(win.doc.parts) == 1 and not win.viewport._guide_names
+
+    win.start_funko()
+    wait_idle(qtbot, win)
+    win.funko_panel.then_connectors.setChecked(True)
+    win.confirm_funko()
+    wait_idle(qtbot, win)
+    names = [p.name for p in win.doc.parts]
+    assert names == ["Cabeça", "Corpo", "Braço direito", "Braço esquerdo", "Perna direita", "Perna esquerda"]
+    assert all(p.mesh.is_watertight for p in win.doc.parts)
+    assert len(win.doc.state.valid_joints()) == 5
+    assert win.conn_dock.isVisible()  # abriu a tela de encaixes
+    win.close_connectors()
+    win.undo()  # um único passo desfaz tudo
+    assert len(win.doc.parts) == 1

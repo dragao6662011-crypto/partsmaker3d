@@ -325,6 +325,31 @@ def analyze_joint(state, joint_id: str):
                            joint["plano"]["normal"])
 
 
+def suggest_connectors(state, joint_id: str, analysis, base):
+    """Sugestões já testadas de verdade (pesado: segundo plano).
+
+    Cada sugestão geométrica é gerada e validada; as que reprovariam (por exemplo,
+    um pino reto entrando num braço inclinado e furando a parede) são descartadas.
+    """
+    from ..connectors.suggest import suggest
+    found, message = suggest(analysis, base)
+    ok = []
+    for s in found:
+        try:
+            if build_connectors(state, joint_id, s.config).valid:
+                ok.append(s)
+        except Exception:  # noqa: BLE001
+            continue
+    if found and not ok:
+        message = ("Nenhuma das opções passou na validação: a peça é fina ou inclinada demais neste ponto. "
+                   "Tente mover o corte para uma região mais grossa.")
+    for i, s in enumerate(ok):
+        s.recommended = i == 0
+    if ok and len(ok) < len(found):
+        ok[0].reason += " (Algumas opções foram descartadas porque enfraqueceriam a peça.)"
+    return ok, message
+
+
 def build_connectors(state, joint_id: str, config):
     """FASES 3 e 4 (pesado): gera e valida, sem alterar o projeto."""
     from ..connectors.builder import build_joint
@@ -374,3 +399,38 @@ def remove_connectors(doc: Document, joint_id: str) -> None:
         else:
             state = state.replace_part(pid, p.with_(mesh=p.base_mesh, base_mesh=None))
     doc.apply(f"Remover encaixes de {joint_label(state, joint)}", state.with_joints(joints))
+
+
+# ------------------------------------------------------------------ modo funko
+def compute_funko(part: Part, plan):
+    """Executa os cortes aprovados do Modo Funko (pesado: segundo plano)."""
+    from ..funko.auto_cuts import execute_funko
+    return execute_funko(part.mesh, plan)
+
+
+def apply_funko(doc: Document, part_id: str, result) -> list[str]:
+    """Troca a peça pelas peças do Modo Funko num único passo do histórico (Ctrl+Z desfaz tudo)."""
+    part = doc.state.part(part_id)
+    if part is None:
+        raise ValueError("Peça não encontrada")
+    if len(result.pieces) < 2:
+        raise ValueError("Nenhum corte foi feito.")
+    new_parts, by_name = [], {}
+    for i, (name, mesh) in enumerate(result.pieces):
+        color = part.color if i == 0 else palette_color(len(doc.parts) + i)
+        p = Part(name=name, mesh=mesh, color=color, source="modo funko")
+        new_parts.append(p)
+        by_name[name] = p.id
+    parts = []
+    for p in doc.parts:
+        parts.extend(new_parts if p.id == part_id else [p])
+    joints = _drop_joints(doc.state, [part_id])
+    records = []
+    for a, b, plane in result.joints:
+        if a in by_name and b in by_name:
+            joints.append({"id": new_id(), "a": by_name[a], "b": by_name[b], "plano": plane.to_dict(), "encaixe": None})
+            records.append({"peca": part.name, "plano": plane.to_dict(), "resultado": [a, b], "modo": "funko"})
+    state = doc.state.with_parts(parts).with_cuts(list(doc.state.cuts) + records).with_joints(joints)
+    doc.apply(f"Modo Funko: separar {part.name}", state,
+              {"cortes": result.done, "pecas": [n for n, _ in result.pieces]})
+    return [p.id for p in new_parts]

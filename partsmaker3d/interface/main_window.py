@@ -29,6 +29,7 @@ from .dialogs import (
 )
 from .connector_panel import ConnectorPanel
 from .cut_panel import CutPanel
+from .funko_panel import FunkoPanel
 from .panels import HistoryPanel, PartsPanel, ReportPanel, RightPanel, ToolsPanel
 from .viewport import Viewport
 from .workers import run_task
@@ -168,7 +169,7 @@ class MainWindow(QMainWindow):
             return a
         self.a_cut_plane = A("cut_plane", "Corte por plano", "cut", "C",
                              "Dividir a peça selecionada em duas com um plano de corte", self.start_cut)
-        self.a_cut_select = future("cut_select", "Corte por seleção", "brush", "Etapa 4")
+        self.a_cut_select = future("cut_select", "Corte por seleção", "brush", "Etapa 5")
         self.a_connectors = A("connectors", "Criar encaixes", "connector", "J",
                               "Criar pinos e cavidades entre as peças cortadas (sugestão automática)",
                               self.start_connectors)
@@ -180,7 +181,9 @@ class MainWindow(QMainWindow):
         self.a_section = A("v_section", "Ver por dentro", "cut", "V",
                            "Vista em corte: corta o desenho ao meio para ver pinos e cavidades (só visual)",
                            self.toggle_section, checkable=True)
-        self.a_funko = future("funko", "Modo Funko", "funko", "Etapa 4")
+        self.a_funko = A("funko", "Modo Funko", "funko", "K",
+                         "Sugere onde separar cabeça, braços, pernas e acessórios; você ajusta e aprova",
+                         self.start_funko)
 
         self.a_front = A("v_front", "Frente", "view-front", "1", "Vista frontal", lambda: self._view("front"))
         self.a_side = A("v_side", "Lateral", "view-side", "3", "Vista lateral", lambda: self._view("side"))
@@ -198,7 +201,7 @@ class MainWindow(QMainWindow):
         self.a_logs = A("logs", "Abrir pasta de logs", None, None, "Abrir a pasta com os registros de erros",
                         self.open_logs)
 
-        self.doc_actions = [self.a_connectors, self.a_cut_plane, self.a_analyze, self.a_repair, self.a_split, self.a_upright, self.a_rot_x,
+        self.doc_actions = [self.a_funko, self.a_connectors, self.a_cut_plane, self.a_analyze, self.a_repair, self.a_split, self.a_upright, self.a_rot_x,
                             self.a_rot_y, self.a_rot_z, self.a_floor, self.a_size, self.a_export,
                             self.a_hide, self.a_show_all]
         self.sel_actions = [self.a_rename, self.a_color, self.a_delete]
@@ -209,7 +212,7 @@ class MainWindow(QMainWindow):
         tb.setMovable(False)
         tb.setToolButtonStyle(Qt.ToolButtonTextUnderIcon)
         for a in (self.a_new, self.a_open, self.a_save, None, self.a_undo, self.a_redo, None,
-                  self.a_import, self.a_export, None, self.a_cut_plane):
+                  self.a_import, self.a_export, None, self.a_cut_plane, self.a_funko, self.a_connectors):
             tb.addSeparator() if a is None else tb.addAction(a)
         self.addToolBar(Qt.TopToolBarArea, tb)
         vt = QToolBar("Visualização", self)
@@ -250,7 +253,8 @@ class MainWindow(QMainWindow):
             ("Malha", [self.a_analyze, self.a_repair]),
             ("Posição e tamanho", [self.a_upright, self.a_rot_z, self.a_floor, self.a_size, self.a_restore]),
             ("Separação", [self.a_cut_plane, self.a_split, self.a_cut_select]),
-            ("Encaixes e montagem", [self.a_connectors, self.a_funko, self.a_explode, self.a_section]),
+            ("Personagem", [self.a_funko]),
+            ("Encaixes e montagem", [self.a_connectors, self.a_explode, self.a_section]),
         ]
         self.tools_panel = ToolsPanel(groups)
         left = QDockWidget("Ferramentas", self)
@@ -299,6 +303,20 @@ class MainWindow(QMainWindow):
         self._conn_joint: str | None = None
         self._conn_build = None  # (config dict, JointBuild) do último "Gerar e validar"
         self._analysis_cache: dict[tuple, object] = {}
+
+        self.funko_panel = FunkoPanel()
+        self.funko_dock = QDockWidget("Modo Funko", self)
+        self.funko_dock.setObjectName("dock_funko")
+        self.funko_dock.setWidget(self.funko_panel)
+        self.funko_dock.setFeatures(QDockWidget.NoDockWidgetFeatures)
+        self.funko_dock.setMinimumWidth(320)
+        self.addDockWidget(Qt.LeftDockWidgetArea, self.funko_dock)
+        self.funko_dock.hide()
+        self.funko_panel.changed.connect(self._draw_funko_guides)
+        self.funko_panel.selected.connect(lambda _k: self._draw_funko_guides())
+        self.funko_panel.confirmed.connect(self.confirm_funko)
+        self.funko_panel.cancelled.connect(self.cancel_funko)
+        self._funko_target: str | None = None
 
         self.parts_panel = PartsPanel()
         self.parts_panel.selection_changed.connect(self._on_list_selection)
@@ -363,7 +381,8 @@ class MainWindow(QMainWindow):
     def _update_actions(self):
         has = bool(self.doc.parts)
         busy = (self._busy or getattr(self, "_cut_target", None) is not None
-                or getattr(self, "_conn_joint", None) is not None)
+                or getattr(self, "_conn_joint", None) is not None
+                or getattr(self, "_funko_target", None) is not None)
         for a in self.doc_actions:
             a.setEnabled(has and not busy)
         for a in self.sel_actions:
@@ -970,31 +989,38 @@ class MainWindow(QMainWindow):
         key = (jid, tuple(joint["plano"]["origem"]), tuple(joint["plano"]["normal"]))
         profile = self.conn_panel.current_profile()
         hit = self._analysis_cache.get(key)
-        if hit is not None and hit[0] is meshes[0] and hit[1] is meshes[1]:  # mesmas malhas: reaproveita
-            self._show_analysis(jid, hit[2], cfg, profile)
+        if hit is not None and hit[0] is meshes[0] and hit[1] is meshes[1] and hit[2][3] == profile.name:
+            self._show_analysis(jid, hit[2][:3], cfg)  # mesmas malhas e perfil: reaproveita
             return
         self.conn_panel.set_busy_text("Analisando a superfície de contato…")
         self.set_busy("Analisando a superfície de contato…")
-        run_task(ops.analyze_joint, state, jid,
-                 on_done=lambda an: self._analysis_done(key, meshes, jid, an, cfg, profile),
+        run_task(self._analyze_and_suggest, state, jid, profile, cfg.pin_on if cfg else "b",
+                 on_done=lambda res: self._analysis_done(key, meshes, jid, res, cfg),
                  on_error=lambda m, tb: self._error("Falha na análise", m, tb))
 
-    def _analysis_done(self, key, meshes, jid, analysis, cfg, profile):
+    @staticmethod
+    def _analyze_and_suggest(state, jid, profile, pin_on):
+        from ..connectors.suggest import base_config
+        analysis = ops.analyze_joint(state, jid)
+        suggestions, message = ops.suggest_connectors(state, jid, analysis, base_config(profile, pin_on=pin_on))
+        return analysis, suggestions, message, profile.name
+
+    def _analysis_done(self, key, meshes, jid, res, cfg):
         if self._closed:
             return
         self.set_busy(None)
         if len(self._analysis_cache) > 16:
             self._analysis_cache.clear()
-        self._analysis_cache[key] = (*meshes, analysis)
+        self._analysis_cache[key] = (*meshes, res)
         if self._conn_joint == jid:
-            self._show_analysis(jid, analysis, cfg, profile)
+            self._show_analysis(jid, res[:3], cfg)
 
-    def _show_analysis(self, jid, analysis, cfg, profile):
-        from ..connectors.suggest import base_config, suggest
+    def _show_analysis(self, jid, res, cfg):
+        import copy
+        analysis, suggestions, message = res
+        suggestions = copy.deepcopy(suggestions)
         u = self.display_unit
         joint = self._joint(jid)
-        pin_on = cfg.pin_on if cfg else "b"
-        suggestions, message = suggest(analysis, base_config(profile, pin_on=pin_on))
         main = analysis.main
         if main is None:
             html = f"<span style='color:{theme.WARN}'>Não há superfície de contato entre estas peças.</span>"
@@ -1004,8 +1030,6 @@ class MainWindow(QMainWindow):
                     f"forma <b>{main.shape_text}</b><br>"
                     f"Tamanho: <b>{format_length(main.major, u)} × {format_length(main.minor, u)}</b> · "
                     f"maior círculo: <b>Ø {format_length(2 * main.inscribed_radius, u)}</b>")
-            if analysis.tilt_deg > 1:
-                html += f"<br>Inclinação do corte: <b>{analysis.tilt_deg:.0f}°</b>"
         self._last_suggestions = suggestions
         self.conn_panel.set_analysis(html, suggestions, message, cfg)
         if joint is not None and cfg is not None:
@@ -1093,6 +1117,100 @@ class MainWindow(QMainWindow):
         dlg = ProfilesDialog(self)
         if dlg.exec():
             self.conn_panel.reload_profiles()
+
+    # =========================================================== modo funko
+    def start_funko(self):
+        if self._busy or not self.doc.parts or self._funko_target or self._cut_target or self._conn_joint:
+            return
+        if len(self.selected) == 1:
+            part = self.doc.state.part(self.selected[0])
+        elif len(self.doc.parts) == 1:
+            part = self.doc.parts[0]
+        else:
+            part = max(self.doc.parts, key=lambda p: p.extents[2])  # o personagem costuma ser o mais alto
+        if self.a_section.isChecked():
+            self.toggle_section(False)
+        self.selected = [part.id]
+        self.parts_panel.select_ids(self.selected)
+        self.set_busy("Procurando pescoço, ombros e quadril…")
+        from ..funko.auto_cuts import suggest_funko_cuts
+        run_task(suggest_funko_cuts, part.mesh,
+                 on_done=lambda plan: self._funko_ready(part.id, plan),
+                 on_error=lambda m, tb: self._error("Falha no Modo Funko", m, tb))
+
+    def _funko_ready(self, part_id, plan):
+        if self._closed:
+            return
+        self.set_busy(None)
+        part = self.doc.state.part(part_id)
+        if part is None:
+            return
+        self._funko_target = part_id
+        self.viewport.set_selection([])
+        self.tools_dock.hide()
+        self.funko_dock.show()
+        self.funko_dock.raise_()
+        self.funko_panel.set_plan(part.name, plan, part.mesh.bounds)
+        self._update_actions()
+        self._view("front")
+        self._draw_funko_guides()
+        self.statusBar().showMessage("Revise os cortes sugeridos e clique em Separar peças (Enter). Esc cancela.")
+
+    def _draw_funko_guides(self):
+        if self._funko_target is None or self.funko_panel.plan is None:
+            return
+        from ..funko.auto_cuts import COLORS
+        part = self.doc.state.part(self._funko_target)
+        bounds = part.mesh.bounds
+        cur = self.funko_panel.current()
+        guides = []
+        for c in self.funko_panel.plan.cuts:
+            if c.controls is None or not c.enabled:
+                continue
+            guides.append((c.key, c.plane(bounds), COLORS[c.key], c is cur))
+        size = float(np.linalg.norm(part.mesh.extents)) * 0.55
+        self.viewport.show_guides(guides, size)
+
+    def _end_funko_mode(self):
+        self._funko_target = None
+        self.viewport.clear_guides()
+        self.funko_dock.hide()
+        self.tools_dock.show()
+        self.statusBar().clearMessage()
+        self._update_actions()
+
+    def cancel_funko(self):
+        if self._funko_target is not None:
+            self._end_funko_mode()
+            self.viewport.set_selection(self.selected)
+
+    def confirm_funko(self):
+        if self._funko_target is None or self._busy:
+            return
+        part = self.doc.state.part(self._funko_target)
+        plan = self.funko_panel.plan
+        self.set_busy("Separando as peças…")
+        run_task(ops.compute_funko, part, plan,
+                 on_done=lambda res: self._finish_funko(part.id, res),
+                 on_error=lambda m, tb: self._error("Falha no Modo Funko", m, tb))
+
+    def _finish_funko(self, part_id, result):
+        if self._closed:
+            return
+        self.set_busy(None)
+        if len(result.pieces) < 2:
+            self._error("Modo Funko", "Nenhum corte pôde ser feito.\n" + "\n".join(result.notes))
+            return
+        ids = ops.apply_funko(self.doc, part_id, result)
+        then = self.funko_panel.then_connectors.isChecked()
+        self._end_funko_mode()
+        self.selected = []
+        self.refresh()
+        self.statusBar().showMessage(f"Modo Funko: {len(result.pieces)} peças separadas e verificadas.", 10000)
+        if result.notes:
+            self.show_cut_notes(result.notes)
+        if then and self.doc.state.valid_joints():
+            self.start_connectors()
 
     # ===================================================== vistas de montagem
     def toggle_explode(self, on=None):

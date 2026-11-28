@@ -6,7 +6,7 @@ para o fatiador, sem precisar dominar Blender ou modelagem.
 
 ![Janela principal](docs/img/janela_principal.png)
 
-**Versão atual: 0.3.0 (Etapa 3 - Encaixes).** Veja o plano completo em
+**Versão atual: 0.4.0 (Etapa 4 - Modo Funko).** Veja o plano completo em
 [docs/ARQUITETURA.md](docs/ARQUITETURA.md).
 
 ## O que já funciona
@@ -89,7 +89,28 @@ de frente para a câmera e mostra o pino dentro da cavidade, com a folga.
 Mover ou girar as peças juntas leva os encaixes junto. Mudar a escala transforma os encaixes em
 geometria fixa (a folga mudaria de tamanho), e o programa deixa de tratá-los como editáveis.
 
-Corte por seleção e Modo Funko aparecem na barra lateral desativados até a Etapa 4.
+### Modo Funko (Etapa 4)
+
+![Modo Funko](docs/img/funko_sugestoes.png)
+
+Clique em **Modo Funko** (atalho **K**) com o personagem selecionado.
+
+* O programa procura sozinho onde separar e mostra cada corte como um plano colorido:
+  **cabeça** no pescoço (a parte mais fina entre cabeça e corpo), **braços** nos ombros (onde o
+  tronco termina) e **pernas** no quadril (logo abaixo de onde as pernas se separam). Partes soltas
+  (espada, base, acessórios) viram peças separadas.
+* Nem todo personagem é igual: se uma região não aparece com clareza (braço colado ao corpo, personagem
+  sentado ou de vestido), ela não é sugerida e o painel explica por quê. Nada é inventado.
+* Marque ou desmarque cada corte e clique num deles para ajustar posição e inclinação.
+* **Separar peças** (Enter) faz todos os cortes de uma vez, com nomes prontos: Cabeça, Corpo,
+  Braço direito/esquerdo, Perna direita/esquerda (direito e esquerdo do personagem, olhando de frente).
+  Cada peça é verificada e sai fechada. Um único Ctrl+Z desfaz tudo.
+* Em seguida abre a tela de encaixes, com uma junta para cada ligação (Cabeça ↔ Corpo, Corpo ↔ cada
+  perna…). Só aparecem sugestões de encaixe que passaram na validação.
+
+![Resultado do Modo Funko](docs/img/funko_resultado.png)
+
+O corte por seleção de regiões (pincel) aparece desativado e fica para a Etapa 5.
 
 ## Como executar no Windows 10/11
 
@@ -123,7 +144,8 @@ Experimente com os exemplos em `assets/samples/`:
 | Desfazer / Refazer | Ctrl+Z / Ctrl+Y |
 | Analisar / Corrigir malha | Ctrl+M / Ctrl+R |
 | Corte por plano / Cortar / Cancelar | C / Enter / Esc |
-| Criar encaixes / Explodir / Ver por dentro | J / X / V |
+| Modo Funko / Criar encaixes | K / J |
+| Explodir / Ver por dentro | X / V |
 | Vistas frente / lateral / topo / iso | 1 / 3 / 7 / 0 |
 | Enquadrar / Arestas / Mesa / Medidas | F / W / G / R |
 | Renomear / Ocultar / Mostrar todas / Excluir | F2 / H / Alt+H / Del |

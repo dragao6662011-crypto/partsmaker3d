@@ -226,7 +226,12 @@ class Viewport(QWidget):
         self.frame()
 
     def frame(self) -> None:
-        if self._last_bounds is not None:
+        if self._last_bounds is not None and self._explode > 0:
+            lo, hi = self._last_bounds
+            pad = (hi - lo) * self._explode * 0.6
+            lo, hi = lo - pad, hi + pad
+            self.plotter.reset_camera(bounds=[lo[0], hi[0], lo[1], hi[1], lo[2], hi[2]], render=False)
+        elif self._last_bounds is not None:
             lo, hi = self._last_bounds
             self.plotter.reset_camera(bounds=[lo[0], hi[0], lo[1], hi[1], lo[2], hi[2]], render=False)
         else:
@@ -387,7 +392,7 @@ class Viewport(QWidget):
         """Afasta as peças do centro (0 = montado). Só move o desenho, nunca a malha."""
         self._explode = max(0.0, float(factor))
         self._apply_explode()
-        self.plotter.render()
+        self.frame()  # enquadra as peças afastadas
 
     def _apply_explode(self) -> None:
         for pid, actor in self._actors.items():
@@ -515,6 +520,29 @@ class Viewport(QWidget):
         for name in self._preview_names:
             self.plotter.remove_actor(name, render=False)
         self._preview_names = []
+        if render:
+            self.plotter.render()
+
+    # ------------------------------------------------------ guias (Modo Funko)
+    def show_guides(self, guides, size: float) -> None:
+        """guides: [(nome, CutPlane, cor, destacado)]. Planos só desenhados (não clicáveis)."""
+        self.clear_guides(render=False)
+        self._guide_names = []
+        for key, plane, color, hl in guides:
+            quad = pv.Plane(center=tuple(plane.o), direction=tuple(plane.n), i_size=size, j_size=size)
+            n1, n2 = f"guide-{key}", f"guide-edge-{key}"
+            self.plotter.add_mesh(quad, color=color, opacity=0.38 if hl else 0.2, name=n1, pickable=False,
+                                  render=False, reset_camera=False, lighting=False)
+            edge = quad.extract_feature_edges(boundary_edges=True, feature_edges=False, manifold_edges=False)
+            self.plotter.add_mesh(edge, color=color, line_width=4 if hl else 2, name=n2, pickable=False,
+                                  render=False, reset_camera=False)
+            self._guide_names += [n1, n2]
+        self.plotter.render()
+
+    def clear_guides(self, render: bool = True) -> None:
+        for name in getattr(self, "_guide_names", []):
+            self.plotter.remove_actor(name, render=False)
+        self._guide_names = []
         if render:
             self.plotter.render()
 

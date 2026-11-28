@@ -107,6 +107,8 @@ partsmaker3d/                 (raiz do repositório)
 │   ├── cutting/
 │   │   ├── component_detection.py  componentes desconectados
 │   │   └── plane_cut.py      corte por plano (Manifold3D), validação, seção do corte
+│   ├── funko/
+│   │   └── auto_cuts.py      sugestão e execução dos cortes do Modo Funko
 │   ├── connectors/
 │   │   ├── tolerance.py      perfis de tolerância por material
 │   │   ├── contact.py        análise da superfície de contato (FASE 1)
@@ -125,6 +127,7 @@ partsmaker3d/                 (raiz do repositório)
 │       ├── panels.py         ferramentas, peças, malha, histórico
 │       ├── cut_panel.py      controles do corte por plano
 │       ├── connector_panel.py tela de encaixes
+│       ├── funko_panel.py    tela do Modo Funko
 │       ├── dialogs.py        assistente de importação, correção, tamanho, exportação
 │       ├── workers.py        tarefas em segundo plano
 │       └── theme.py          tema escuro e ícones
@@ -135,8 +138,7 @@ partsmaker3d/                 (raiz do repositório)
 └── docs/ARQUITETURA.md
 ```
 
-Pastas previstas nas próximas etapas: `cutting/region_selection.py`,
-`funko/` (Etapa 4), `assembly/` (Etapas 3-4).
+Pastas previstas nas próximas etapas: `cutting/region_selection.py` (Etapa 5).
 
 ## 6. Formato de projeto (.pm3d)
 
@@ -161,8 +163,8 @@ Projeto_Funko/
 | **1. Fundação** (feita) | Interface, visualizador, importação STL/OBJ/GLB/glTF/PLY/3MF, dimensões e escala, análise e correção na importação, salvar/abrir projeto, exportação com checagem final, componentes desconectados, desfazer/refazer | Importar um personagem real e visualizá-lo corretamente |
 | **2. Cortes** (feita) | Plano de corte interativo (mover, girar, inclinar, inverter, prévia), corte nos 3 eixos e inclinado com Manifold3D, tampas fechadas, validação das duas peças | Cortar a cabeça e obter duas malhas independentes e válidas |
 | **3. Encaixes** (feita) | Pino cilíndrico/retangular/cônico, cavidade subtraída de verdade, perfis de tolerância (PLA/PETG calibráveis), posicionamento manual e automático. Base para o módulo de encaixes adaptativos (análise da superfície de contato, seleção automática do tipo) | Imprimir cabeça e corpo e montar |
-| **4. Modo Funko** | Corte por seleção de regiões (pincel, expandir, reduzir, inverter), sugestão de cortes (pescoço, ombros, quadril) por regras geométricas (seções mais finas), planos coloridos que o usuário arrasta/gira/apaga, aprovação antes de cortar | Preparar um Funko completo |
-| **5. Automação** | Reconhecimento assistido, sugestões inteligentes; IA opcional e sempre com aprovação | - |
+| **4. Modo Funko** (feita) | Sugestão de cortes (pescoço, ombros, quadril) por regras geométricas (seções mais finas), planos coloridos que o usuário arrasta/gira/apaga, aprovação antes de cortar | Preparar um Funko completo |
+| **5. Automação** | Corte por seleção de regiões (pincel, expandir, reduzir, inverter), reconhecimento assistido, sugestões inteligentes; IA opcional e sempre com aprovação | - |
 | **6. Finalização** | Reparos avançados, exportação em lote, desempenho, instalador Windows (PyInstaller) | - |
 
 ## 8. Etapa 2: como o corte funciona
@@ -214,3 +216,24 @@ Transformações rígidas das duas peças movem junto o plano da junta. Escala e
 Vistas: **explodida** desloca só os atores do VTK a partir do centro da cena;
 **em corte** corta cada peça com `trim_by_plane` apenas para desenhar (com tampa),
 de frente para a câmera e passando pelo centro da junta na tela de encaixes.
+
+## 10. Etapa 4: como o Modo Funko funciona
+
+`funko/auto_cuts.py` analisa fatias da malha com Manifold3D (sem IA, só regras geométricas):
+
+* **Pescoço**: fatias horizontais da região central entre 30% e 95% da altura; escolhe a de menor
+  área que seja ao menos 1,8× menor que o maior trecho acima (cabeça) e 1,5× menor que o abaixo.
+* **Quadril**: sobe a partir do pé enquanto a fatia tiver duas regiões centrais grandes (as pernas);
+  o corte fica 3% da altura abaixo da virilha, então as duas pernas saem separadas.
+* **Ombros**: na faixa entre quadril e pescoço, fatias em X do centro para fora; o braço tem área
+  quase constante e o tronco é bem maior; o corte fica onde a área cai para o nível do braço.
+  É descartado se o lado de fora do plano chegar perto do pé (cortaria as pernas).
+* **Acessórios**: componentes desconectados do corpo principal.
+
+Cada sugestão é um `PlaneControls` editável. `execute_funko` faz os cortes em ordem
+(acessórios, cabeça, braços, pernas) sempre na peça "Corpo", validando cada um com
+`cut_mesh`; cortes reprovados são pulados com aviso. `apply_funko` troca a peça pelas novas
+num único passo do histórico e cria uma junta por ligação, para os encaixes.
+
+As sugestões de encaixe agora passam por `ops.suggest_connectors`, que gera e valida cada
+opção e descarta as que enfraqueceriam a peça (por exemplo, pino reto num braço inclinado).
