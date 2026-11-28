@@ -287,3 +287,30 @@ def test_wide_head_is_not_sliced():
         if n.startswith("Perna"):
             x = c[seg.labels == i][:, 0]
             assert np.ptp(x) < 20  # perna inteira, sem faixas verticais
+
+
+def test_split_never_repaints_overlapping_jacket():
+    """Abas do paletó (azul) sobre a calça (amarela): o corte não pode levar as abas para a calça."""
+    from scipy.spatial import cKDTree
+
+    from partsmaker3d.segmentation.labels import PartLabel, Segmentation, paint_mesh
+    pants = trimesh.creation.cylinder(radius=8, height=30, sections=64)
+    pants.apply_translation((0, 0, 15))
+    jacket = trimesh.creation.cylinder(radius=10, height=21, sections=64)
+    jacket.apply_translation((0, 0, 34.5))
+    flaps = []
+    for x in (-6, 6):
+        f = trimesh.creation.box((6, 3.5, 7.5))
+        f.apply_translation((x, -8.6, 20.5))
+        flaps.append(f)
+    m = paint_mesh(mt.union([pants, jacket] + flaps))
+    c = m.triangles_center
+    blue = (c[:, 2] > 24.05) | ((np.abs(np.abs(c[:, 0]) - 6) <= 3.01) & (c[:, 1] < -8.0 + 1e-6) & (c[:, 2] > 16.7))
+    lab = np.where(blue, 0, 1).astype(np.int32)
+    seg = Segmentation(lab, [PartLabel("Terno", (0, 0, 1)), PartLabel("Calça", (1, 1, 0))])
+    res = split_by_labels(m, seg)
+    assert res.valid
+    pants_piece = dict((n, p) for n, p, _ in res.pieces)["Calça"]
+    d, idx = cKDTree(c).query(pants_piece.triangles_center)
+    wrong = (lab[idx] == 0) & (d < 0.3)
+    assert pants_piece.area_faces[wrong].sum() < 1.0  # nada do terno (abas) na calça

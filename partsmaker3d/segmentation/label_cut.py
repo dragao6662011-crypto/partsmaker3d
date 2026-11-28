@@ -230,6 +230,46 @@ def _split_rest(mesh, seg, comps, slabs):
     return out, out_joints, notes
 
 
+def _slabs_against_paint(mesh, labels, comps, slabs) -> set[int]:
+    """Índices das lâminas que deixam área pintada de uma cor no pedaço da outra, longe do plano.
+
+    Uma pintura à mão nunca coincide com o plano: a diferença de até algumas fileiras de
+    triângulos junto ao corte é normal. Só conta o que fica bem longe do plano."""
+    if not slabs:
+        return set()
+    tree = cKDTree(mesh.triangles_center)
+    edge = float(np.median(mesh.edges_unique_length))
+    far = float(np.percentile(mesh.edges_unique_length, 99)) * 1.5
+    tol = max(3.0 * edge, 0.5)
+    label_area = np.bincount(np.maximum(labels, 0), weights=mesh.area_faces)
+    bad: set[int] = set()
+    for comp in comps:
+        dist, idx = tree.query(comp.triangles_center)
+        lab = labels[idx]
+        w = comp.area_faces.copy()
+        w[_cap_mask(comp, slabs) | (dist > far)] = 0.0
+        votes = np.bincount(np.maximum(lab, 0), weights=w)
+        if votes.sum() <= 0:
+            continue
+        win = int(votes.argmax())
+        cen = comp.triangles_center
+        for i, sl in enumerate(slabs):
+            if win not in (sl.a, sl.b):
+                continue
+            other = sl.b if sl.a == win else sl.a
+            wrong = (lab == other) & (w > 0)
+            if not wrong.any():
+                continue
+            n = np.asarray(sl.normal, float) / np.linalg.norm(sl.normal)
+            away = np.abs((cen[wrong] - sl.origin) @ n) > tol
+            area = float(comp.area_faces[wrong][away].sum())
+            if float(comp.area_faces[wrong].sum()) > 0.5 * label_area[other]:
+                continue  # as duas cores continuam juntas aqui: a separação pela pintura resolve
+            if area > max(0.01 * votes[win], 25 * edge * edge):
+                bad.add(i)
+    return bad
+
+
 def split_by_labels(mesh: trimesh.Trimesh, seg: Segmentation) -> SplitResult:
     """Separa a malha conforme as cores (pesado: rodar em segundo plano)."""
     seg = seg.copy()
@@ -241,6 +281,15 @@ def split_by_labels(mesh: trimesh.Trimesh, seg: Segmentation) -> SplitResult:
         raise CutError("A malha não é um sólido fechado. Corrija a malha antes de separar.", needs_repair=True)
     slabs, notes, rejected = plan_slabs(mesh, seg, m)
     comps = cut_with_slabs(m, slabs)
+    # o corte plano nunca pode mudar a cor pintada: se a lâmina leva para o outro lado um pedaço
+    # que foi pintado da outra cor (ex.: abas do paletó sobre a calça), essa ligação segue a pintura
+    bad = _slabs_against_paint(mesh, seg.labels, comps, slabs)
+    if bad:
+        keep = [s for i, s in enumerate(slabs) if i not in bad]
+        pairs = {frozenset((slabs[i].a, slabs[i].b)) for i in bad}
+        rejected += [bd for bd in boundaries(mesh, seg.labels) if frozenset((bd.a, bd.b)) in pairs]
+        slabs = keep
+        comps = cut_with_slabs(m, slabs)
     surface_joints = []
     if rejected:
         # Ligações que não são planas (cabelo encostado no corpo, pés afundados na base...):
