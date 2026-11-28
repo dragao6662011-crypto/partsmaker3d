@@ -18,6 +18,8 @@ TOOL_TIPS = {
     "balde": "Clique numa área: preenche toda a região da mesma cor até as dobras",
     "retangulo": "Arraste um retângulo: pinta tudo o que está virado para você dentro dele",
     "laco": "Desenhe uma forma livre: pinta tudo o que está virado para você dentro dela",
+    "contorno": "Passe o mouse: aparece uma linha que dá a volta na parte, seguindo as bordas. Clique num "
+                "limite (ex.: topo da bota) e depois no outro (a sola): tudo entre os dois fica com a cor",
 }
 
 
@@ -105,6 +107,11 @@ class SegmentPanel(QWidget):
             grid.addWidget(b, i // 2, i % 2)
         lay.addLayout(grid)
         self.tool_buttons["pincel"].setChecked(True)
+        self.contour_tip = QCheckBox("Contorno até a ponta (um limite só)")
+        self.contour_tip.setToolTip("Para mão, pé, ponta do chapéu: clique no limite e depois do lado que "
+                                    "quer pintar; pinta tudo até a ponta")
+        self.contour_tip.setVisible(False)
+        lay.addWidget(self.contour_tip)
         self.erase = QCheckBox("Apagar (a área volta para a parte vizinha)")
         self.erase.setToolTip("Com qualquer ferramenta: em vez de pintar com a cor escolhida, apaga")
         lay.addWidget(self.erase)
@@ -229,6 +236,7 @@ class SegmentPanel(QWidget):
         self._emit_tool()
 
     def _emit_tool(self, *_):
+        self.contour_tip.setVisible(self.tool() == "contorno")
         r = self.radius_mm()
         self.size_label.setText(f"{r:.1f} mm")
         self.tool_changed.emit(self.tool(), r)

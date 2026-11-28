@@ -247,6 +247,14 @@ pincel → corte seguindo as cores. Módulos em `partsmaker3d/segmentation/`:
   Cada pedaço vai para a cor que mais aparece nele (as tampas do corte não votam). Fronteiras que
   não envolvem uma ligação (mancha pintada na superfície) são ignoradas com aviso; partes que
   continuam ligadas por outro ponto também geram aviso, e o usuário decide se separa assim mesmo.
+* `brush.py` / **Contorno** (`Painter.contour_at` e `fill_between`): (1) a direção da parte no ponto é
+  a do corte plano *fechado* mais curto que passa por ele (busca em 20 direções numa vizinhança e
+  refinamento); (2) numa faixa em volta desse plano, o caminho fechado mais barato que dá a volta
+  (Dijkstra com uma "costura" que obriga a volta completa), com arestas de dobra bem mais baratas, então
+  a linha gruda na borda da bota, da roupa etc.; (3) o plano é reajustado ao contorno achado e o caminho
+  recalculado. Perto de uma dobra, o ponto de partida pula para ela. A região é o pedaço da superfície
+  limitado pelos contornos (componentes de faces sem atravessar as arestas da linha). Ao passar o
+  mouse, o cálculo roda em segundo plano (só o pedido mais recente).
 * `surface_cut.py`: **corte pela pintura**, para fronteiras que não são um anel plano (cabelo colado
   no corpo). Depois das lâminas, cada pedaço que ainda mistura cores é aberto ao longo da fronteira
   pintada; cada abertura vira um ciclo de arestas, fechado com uma tampa (triangulação do contorno

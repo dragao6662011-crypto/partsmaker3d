@@ -309,6 +309,25 @@ def test_parts_mode_flow(win, qtbot, models):
     while win._painter.undo_stack and (win._painter.seg.labels != before).any():
         win._seg_history(undo=True)
 
+    # ferramenta Contorno: o contorno aparece ao passar o mouse; clique marca o limite; Esc cancela
+    win.seg_panel.set_tool("contorno")
+    assert win.seg_panel.contour_tip.isVisible()
+    face, pt = win.viewport.pick_paint(w // 2, h // 2)
+    win._contour_hover(face, pt)
+    qtbot.waitUntil(lambda: win._contour_last is not None, timeout=20000)
+    if win._contour_last[1] is not None:
+        assert "contour-hover" in win.viewport.plotter.actors
+        win._paint_press(face, pt)
+        assert win._contour_pin is not None and "contour-pin" in win.viewport.plotter.actors
+        win._contour_reset()
+        assert win._contour_pin is None and "contour-pin" not in win.viewport.plotter.actors
+    # pela tela: o movimento do mouse gera o pedido de contorno
+    ev("MouseMoveEvent", w // 2 + 5, h // 2)
+    win.viewport._paint_tick()
+    wait_idle(qtbot, win)
+    win.seg_panel.set_tool("pincel")
+    assert not win.seg_panel.contour_tip.isVisible() and win._contour_last is None
+
     # cancelar não muda nada
     saved_labels = win._painter.seg.labels.copy()
     win.cancel_parts()

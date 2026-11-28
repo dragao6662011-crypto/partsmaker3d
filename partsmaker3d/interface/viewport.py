@@ -30,6 +30,7 @@ class Viewport(QWidget):
     paint_pressed = Signal(int, object)  # face, ponto 3D
     paint_dragged = Signal(int, object)
     paint_released = Signal()
+    paint_hover = Signal(int, object)  # ferramenta Contorno: face e ponto sob o mouse
     polygon_drawn = Signal(object)  # pontos na tela (retângulo ou laço)
     brush_hover = Signal(object)  # ponto 3D ou None
 
@@ -676,6 +677,10 @@ class Viewport(QWidget):
                 x, y, stroke = pending
                 if stroke in ("retangulo", "laco"):
                     self._draw_lasso(stroke)
+                elif self._paint_tool == "contorno":
+                    face, pt = self.pick_paint(x, y)
+                    if face is not None:
+                        self.paint_hover.emit(face, pt)
                 elif self._paint_tool in ("pincel", "inteligente"):
                     face, pt = self.pick_paint(x, y)
                     # o cursor anda primeiro: se a pintura falhar, ele continua seguindo o mouse
@@ -743,6 +748,10 @@ class Viewport(QWidget):
                     view._stroke = tool
                     return
                 face, pt = view.pick_paint(x, y)
+                if tool == "contorno":  # clique simples, sem arrastar
+                    if face is not None:
+                        view.paint_pressed.emit(face, pt)
+                    return
                 view._stroke = tool
                 if face is not None:
                     view.paint_pressed.emit(face, pt)
@@ -780,8 +789,8 @@ class Viewport(QWidget):
                 if tool in ("pincel", "inteligente"):
                     view._pending_move = (x, y, tool)
                     return
-                if view._paint_tool in ("pincel", "inteligente"):
-                    view._pending_move = (x, y, None)  # só o cursor
+                if view._paint_tool in ("pincel", "inteligente", "contorno"):
+                    view._pending_move = (x, y, None)  # só o cursor / o contorno
                 self.OnMouseMove()
 
         # Pelo próprio PyVista (iren.style), não direto no VTK: um duplo clique faz o PyVista
@@ -822,14 +831,43 @@ class Viewport(QWidget):
         self._lasso_actor.GetMapper().SetInputData(pd)
         self.request_render()
 
+    def show_contour(self, kind: str, points, ok: bool = True) -> None:
+        """Desenha (ou apaga, com points=None) a linha do contorno: kind = "hover" ou "pin"."""
+        name = f"contour-{kind}"
+        polys = getattr(self, "_contour_polys", None)
+        if polys is None:
+            polys = self._contour_polys = {}
+        if points is None or len(points) < 2:
+            if name in self.plotter.actors:
+                self.plotter.remove_actor(name, render=False)
+            polys.pop(kind, None)
+            self.request_render()
+            return
+        pts = np.asarray(points, float)
+        n = len(pts)
+        lines = np.r_[n + 1, np.arange(n), 0]
+        color = ("#ffd34d" if ok else "#ff6b6b") if kind == "hover" else "#4dd2ff"
+        if kind in polys and name in self.plotter.actors:
+            poly = polys[kind]
+            poly.points = pts
+            poly.lines = lines
+            self.plotter.actors[name].GetProperty().SetColor(pv.Color(color).float_rgb)
+        else:
+            poly = pv.PolyData(pts, lines=lines)
+            polys[kind] = poly
+            self.plotter.add_mesh(poly, color=color, line_width=4, name=name, pickable=False,
+                                  reset_camera=False, render=False, lighting=False)
+        self.request_render()
+
     def exit_paint_mode(self, render: bool = True) -> None:
         if not self.in_paint_mode:
             return
         self._paint_timer.stop()
         for k in range(len(self._paint_chunks)):
             self.plotter.remove_actor(f"paint-{k}", render=False)
-        for name in ("paint-cursor", "paint-lasso"):
+        for name in ("paint-cursor", "paint-lasso", "contour-hover", "contour-pin"):
             self.plotter.remove_actor(name, render=False)
+        self._contour_polys = {}
         self._lasso_actor = None
         if getattr(self, "_old_style", None) is not None:
             self.plotter.iren.style = self._old_style

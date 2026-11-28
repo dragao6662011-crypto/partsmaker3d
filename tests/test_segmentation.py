@@ -188,3 +188,35 @@ def test_hair_glued_to_body_follows_paint():
         sug, _ = ops.suggest_connectors(doc.state, j["id"], an, base_config(get_profile("PLA")))
         ok += bool(sug)
     assert ok >= 1  # ainda há encaixe possível entre cabeça e corpo
+
+
+def test_contour_tool_follows_boot_edge():
+    """Ferramenta Contorno: a linha gruda na borda da bota e pinta entre dois limites ou até a ponta."""
+    from partsmaker3d.segmentation.labels import PartLabel, Segmentation, paint_mesh
+    leg = mt._capsule(5, 40, (0, 0, 25))
+    boot = trimesh.creation.cylinder(radius=6.2, height=12, sections=64)
+    boot.apply_translation((0, 0, 6))
+    body = mt._ellipsoid((14, 10, 12), (0, 0, 50))
+    m = paint_mesh(mt.union([leg, boot, body]))
+    seg = Segmentation(np.zeros(len(m.faces), np.int32), [PartLabel("A", (1, 0, 0)), PartLabel("B", (0, 1, 0))])
+    p = Painter(m, seg)
+
+    def at(pt):
+        _, f = p.tree.query(pt)
+        return p.contour_at(int(f), m.triangles_center[f], 2.0)
+
+    top = at(np.array([5.3, 0, 12.6]))  # o usuário aponta perto da borda da bota
+    assert top is not None
+    assert np.allclose(top.points[:, 2], 12.0, atol=0.05)  # a linha segue a borda, não o ponto clicado
+    mid = at(np.array([5.0, 0, 30]))
+    assert mid is not None and np.ptp(mid.points[:, 2]) < 1.5
+    faces, msg = p.fill_between(top, mid)
+    z = m.triangles_center[faces][:, 2]
+    assert len(faces) and not msg and z.min() > 11.9 and z.max() < 31
+    _, sole = p.tree.query([0, 0, 0.1])
+    faces, msg = p.fill_between(top, None, int(sole))  # até a ponta (a bota inteira)
+    z = m.triangles_center[faces][:, 2]
+    assert len(faces) and z.max() <= 12.05 and z.min() < 0.5
+    _, head = p.tree.query([0, 0, 62])
+    faces, msg = p.fill_between(top, None, int(head))  # o lado grande: recusado
+    assert not len(faces) and msg
