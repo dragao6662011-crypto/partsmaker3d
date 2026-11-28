@@ -57,12 +57,26 @@ def _safe_cut(part, plane, repair_first=False):
         return exc
 
 
+def _cfg_sig(cfg):
+    """Assinatura de um encaixe para comparar (ignora ruído de arredondamento dos campos)."""
+    def r(v):
+        if isinstance(v, float):
+            return round(v, 2) + 0.0
+        if isinstance(v, dict):
+            return {k: r(x) for k, x in v.items()}
+        if isinstance(v, (list, tuple)):
+            return [r(x) for x in v]
+        return v
+    return r(cfg.to_dict())
+
+
 def _prepare_segmentation(mesh):
     """Segundo plano: malha para pintar (triângulos compridos divididos) + identificação automática."""
     from ..segmentation.auto import propose
     from ..segmentation.labels import paint_mesh
+    from ..segmentation.brush import Painter
     pm = paint_mesh(mesh)
-    return pm, propose(pm)
+    return Painter(pm, propose(pm))  # o Painter (vizinhança das faces) também é montado aqui, fora da tela
 
 
 def _safe_split(mesh, seg):
@@ -309,14 +323,18 @@ class MainWindow(QMainWindow):
         self.addDockWidget(Qt.LeftDockWidgetArea, self.conn_dock)
         self.conn_dock.hide()
         self.conn_panel.joint_selected.connect(self._select_joint)
-        self.conn_panel.config_changed.connect(self._preview_connectors)
+        self.conn_panel.config_changed.connect(self._on_conn_config)
+        self.conn_panel.selection_changed.connect(self._on_joint_checks)
         self.conn_panel.build_requested.connect(self.build_connectors)
         self.conn_panel.apply_requested.connect(self.apply_connectors)
         self.conn_panel.remove_requested.connect(self.remove_connectors)
         self.conn_panel.profiles_requested.connect(self.edit_profiles)
         self.conn_panel.closed.connect(self.close_connectors)
         self._conn_joint: str | None = None
-        self._conn_build = None  # (config dict, JointBuild) do último "Gerar e validar"
+        self._conn_build = None  # (configs, estado final, resultados, aprovadas) do último "Gerar e validar"
+        self._conn_cfgs: dict = {}
+        self._conn_info: dict = {}
+        self._conn_checked = None
         self._analysis_cache: dict[tuple, object] = {}
 
         self.seg_panel = SegmentPanel()
@@ -979,76 +997,148 @@ class MainWindow(QMainWindow):
                 jid = j["id"]
                 break
         self._conn_joint = jid
+        self._conn_build = None
+        self._conn_cfgs = {}
+        self._conn_info = {}
+        self._conn_checked = None
         self.tools_dock.hide()
         self.conn_dock.show()
         self.conn_dock.raise_()
         self._update_actions()
-        self._fill_joint_list(jid)
-        self._select_joint(jid)
+        self._analyze_joints(jid)
+
+    def _analyze_joints(self, select):
+        """Analisa todas as ligações (contato + sugestões validadas) em segundo plano."""
+        state = self.doc.state
+        profile = self.conn_panel.current_profile()
+        todo = []
+        for j in state.valid_joints():
+            key, ma, mb = self._joint_key(state, j)
+            hit = self._analysis_cache.get(key)
+            if hit is not None and hit[0] is ma and hit[1] is mb and hit[2][3] == profile.name:
+                self._conn_info[j["id"]] = hit[2][:3]
+            else:
+                todo.append(j["id"])
+        self._fill_joint_list(select)
+        if not todo:
+            self._joints_analyzed(select, {})
+            return
+        n = len(todo)
+        self.conn_panel.set_busy_text(f"Analisando {n} ligaç{'ão' if n == 1 else 'ões'}…")
+        self.set_busy("Analisando as ligações e testando as opções de encaixe…")
+        run_task(self._analyze_many, state, todo, profile,
+                 on_done=lambda res: self._joints_analyzed(select, res),
+                 on_error=lambda m, tb: self._error("Falha na análise", m, tb))
+
+    @staticmethod
+    def _joint_key(state, j):
+        a, b = state.part(j["a"]), state.part(j["b"])
+        ma = a.base_mesh if a.base_mesh is not None else a.mesh
+        mb = b.base_mesh if b.base_mesh is not None else b.mesh
+        return (j["id"], id(ma), id(mb)), ma, mb
+
+    @staticmethod
+    def _analyze_many(state, jids, profile):
+        from ..connectors.shapes import JointConfig
+        from ..connectors.suggest import base_config
+        out = {}
+        for jid in jids:
+            joint = next(j for j in state.joints if j["id"] == jid)
+            pin_on = JointConfig.from_dict(joint["encaixe"]).pin_on if joint.get("encaixe") else "b"
+            analysis = ops.analyze_joint(state, jid)
+            sug, msg = ops.suggest_connectors(state, jid, analysis, base_config(profile, pin_on=pin_on))
+            out[jid] = (analysis, sug, msg, profile.name)
+        return out
+
+    def _joints_analyzed(self, select, res):
+        if self._closed or self._conn_joint is None:
+            return
+        self.set_busy(None)
+        state = self.doc.state
+        for jid, r in res.items():
+            j = next(x for x in state.joints if x["id"] == jid)
+            key, ma, mb = self._joint_key(state, j)
+            if len(self._analysis_cache) > 32:
+                self._analysis_cache.clear()
+            self._analysis_cache[key] = (ma, mb, r)
+            self._conn_info[jid] = r[:3]
+        import copy
+        from ..connectors.shapes import JointConfig
+        for j in state.valid_joints():
+            jid = j["id"]
+            if jid in self._conn_cfgs:
+                continue
+            if j.get("encaixe"):
+                self._conn_cfgs[jid] = JointConfig.from_dict(j["encaixe"])
+            else:
+                sug = self._conn_info.get(jid, (None, [], None))[1]
+                self._conn_cfgs[jid] = copy.deepcopy(sug[0].config) if sug else None
+        if self._conn_checked is None:  # padrão: marca as que têm encaixe possível e ainda não têm
+            self._conn_checked = {j["id"] for j in state.valid_joints()
+                                  if self._conn_cfgs.get(j["id"]) is not None and not j.get("encaixe")}
+        self._fill_joint_list(select)
+        self._select_joint(select)
 
     def _joint(self, jid=None):
         jid = jid or self._conn_joint
         return next((j for j in self.doc.state.valid_joints() if j["id"] == jid), None)
 
+    def _joint_status(self, j) -> str:
+        jid = j["id"]
+        if self._conn_build is not None and jid in self._conn_build[2]:
+            return "✓ aprovada" if self._conn_build[2][jid].valid else "✗ não aprovada"
+        if jid in self._conn_info and self._conn_cfgs.get(jid) is None and not j.get("encaixe"):
+            return "sem encaixe seguro"
+        if j.get("encaixe"):
+            return "● com encaixe"
+        return ""
+
     def _fill_joint_list(self, select):
         state = self.doc.state
-        items = [(j["id"], ops.joint_label(state, j), bool(j.get("encaixe"))) for j in state.valid_joints()]
+        if getattr(self, "_conn_checked", None) is None:
+            checked = set()
+        else:
+            checked = self._conn_checked
+        items = [(j["id"], ops.joint_label(state, j), self._joint_status(j), j["id"] in checked)
+                 for j in state.valid_joints()]
         self.conn_panel.set_joints(items, select)
+
+    def _on_joint_checks(self):
+        self._conn_checked = set(self.conn_panel.checked_joints())
+        self._invalidate_build()
+
+    def _invalidate_build(self):
+        if self._conn_build is not None:
+            self._conn_build = None
+            self._fill_joint_list(self._conn_joint)
+        self.conn_panel.apply_btn.setEnabled(False)
 
     def _select_joint(self, jid):
         joint = self._joint(jid)
         if joint is None:
             return
         self._conn_joint = jid
-        self._conn_build = None
         state = self.doc.state
         a, b = state.part(joint["a"]), state.part(joint["b"])
-        cfg = None
-        if joint.get("encaixe"):
-            from ..connectors.shapes import JointConfig
-            cfg = JointConfig.from_dict(joint["encaixe"])
+        cfg = self._conn_cfgs.get(jid)
         self.conn_panel.set_part_names(a.name, b.name, cfg.pin_on if cfg else "b")
         self.viewport.set_ghost([] if self.viewport.section_on else [joint["a"], joint["b"]])
         self.viewport.clear_connector_preview()
         if self.viewport.section_on:
             self._apply_section_view()
-        meshes = (a.base_mesh if a.base_mesh is not None else a.mesh,
-                  b.base_mesh if b.base_mesh is not None else b.mesh)
-        key = (jid, tuple(joint["plano"]["origem"]), tuple(joint["plano"]["normal"]))
-        profile = self.conn_panel.current_profile()
-        hit = self._analysis_cache.get(key)
-        if hit is not None and hit[0] is meshes[0] and hit[1] is meshes[1] and hit[2][3] == profile.name:
-            self._show_analysis(jid, hit[2][:3], cfg)  # mesmas malhas e perfil: reaproveita
+        info = self._conn_info.get(jid)
+        if info is None:
             return
-        self.conn_panel.set_busy_text("Analisando a superfície de contato…")
-        self.set_busy("Analisando a superfície de contato…")
-        run_task(self._analyze_and_suggest, state, jid, profile, cfg.pin_on if cfg else "b",
-                 on_done=lambda res: self._analysis_done(key, meshes, jid, res, cfg),
-                 on_error=lambda m, tb: self._error("Falha na análise", m, tb))
-
-    @staticmethod
-    def _analyze_and_suggest(state, jid, profile, pin_on):
-        from ..connectors.suggest import base_config
-        analysis = ops.analyze_joint(state, jid)
-        suggestions, message = ops.suggest_connectors(state, jid, analysis, base_config(profile, pin_on=pin_on))
-        return analysis, suggestions, message, profile.name
-
-    def _analysis_done(self, key, meshes, jid, res, cfg):
-        if self._closed:
-            return
-        self.set_busy(None)
-        if len(self._analysis_cache) > 16:
-            self._analysis_cache.clear()
-        self._analysis_cache[key] = (*meshes, res)
-        if self._conn_joint == jid:
-            self._show_analysis(jid, res[:3], cfg)
+        self._show_analysis(jid, info, cfg)
+        if self._conn_build is not None and jid in self._conn_build[2]:
+            self.conn_panel.show_checks(self._conn_build[2][jid])
+            self.conn_panel.apply_btn.setEnabled(bool(self._conn_build[3]))
 
     def _show_analysis(self, jid, res, cfg):
         import copy
         analysis, suggestions, message = res
         suggestions = copy.deepcopy(suggestions)
         u = self.display_unit
-        joint = self._joint(jid)
         main = analysis.main
         if main is None:
             html = f"<span style='color:{theme.WARN}'>Não há superfície de contato entre estas peças.</span>"
@@ -1059,9 +1149,25 @@ class MainWindow(QMainWindow):
                     f"Tamanho: <b>{format_length(main.major, u)} × {format_length(main.minor, u)}</b> · "
                     f"maior círculo: <b>Ø {format_length(2 * main.inscribed_radius, u)}</b>")
         self._last_suggestions = suggestions
-        self.conn_panel.set_analysis(html, suggestions, message, cfg)
-        if joint is not None and cfg is not None:
+        self._loading_joint = True
+        self.conn_panel.set_analysis(html, suggestions, message, copy.deepcopy(cfg) if cfg else None)
+        self._loading_joint = False
+        if cfg is not None:
             self._preview_connectors(cfg)
+
+    def _on_conn_config(self, cfg):
+        """O usuário mudou o encaixe da ligação selecionada."""
+        jid = self._conn_joint
+        if jid is None or cfg is None or getattr(self, "_loading_joint", False):
+            return
+        old = self._conn_cfgs.get(jid)
+        if old is None or _cfg_sig(old) != _cfg_sig(cfg):
+            self._conn_cfgs[jid] = cfg
+            if self._conn_checked is not None and cfg.connectors:
+                self._conn_checked.add(jid)
+                self.conn_panel.set_checked(jid, True)
+            self._invalidate_build()
+        self._preview_connectors(cfg)
 
     def _preview_connectors(self, cfg):
         joint = self._joint()
@@ -1077,51 +1183,80 @@ class MainWindow(QMainWindow):
         pin_part = joint["a"] if cfg.pin_on == "a" else joint["b"]
         cav_part = joint["b"] if cfg.pin_on == "a" else joint["a"]
         self.viewport.show_connector_preview(pins, cavs, pin_part, cav_part)
-        self._conn_build = None
 
-    def build_connectors(self, cfg):
+    def _conn_items(self):
+        checked = self.conn_panel.checked_joints()
+        return [(jid, self._conn_cfgs[jid]) for jid in checked
+                if self._conn_cfgs.get(jid) is not None and self._conn_cfgs[jid].connectors]
+
+    def build_connectors(self, _cfg=None):
         if self._busy or self._conn_joint is None:
             return
-        jid = self._conn_joint
-        self.set_busy("Gerando e validando os encaixes…")
+        items = self._conn_items()
+        if not items:
+            self.conn_panel.checks.setText(
+                f"<span style='color:{theme.WARN}'>Marque pelo menos uma ligação que tenha encaixe.</span>")
+            return
+        import copy
+        snapshot = {jid: _cfg_sig(cfg) for jid, cfg in items}
+        items = [(jid, copy.deepcopy(cfg)) for jid, cfg in items]
+        n = len(items)
+        self.set_busy(f"Gerando e validando {n} ligaç{'ão' if n == 1 else 'ões'}…")
         self.conn_panel.checks.setText("Gerando e validando…")
-        run_task(ops.build_connectors, self.doc.state, jid, cfg,
-                 on_done=lambda b: self._build_done(jid, cfg, b),
+        run_task(ops.build_many, self.doc.state, items,
+                 on_done=lambda res: self._build_done(snapshot, res),
                  on_error=lambda m, tb: self._error("Falha ao gerar encaixes", m, tb))
 
-    def _build_done(self, jid, cfg, build):
-        if self._closed:
+    def _build_done(self, snapshot, res):
+        if self._closed or self._conn_joint is None:
             return
         self.set_busy(None)
-        if jid != self._conn_joint:
-            return
-        self._conn_build = (cfg.to_dict(), build)
-        self.conn_panel.show_checks(build)
+        final_state, results = res
+        ok = [jid for jid in snapshot if results[jid].valid]
+        self._conn_build = (snapshot, final_state, results, ok)
+        self._fill_joint_list(self._conn_joint)
+        bad = [jid for jid in snapshot if not results[jid].valid]
+        if self._conn_joint in results:
+            self.conn_panel.show_checks(results[self._conn_joint])
+        state = self.doc.state
+        summary = f"<b style='color:{theme.OK}'>{len(ok)} de {len(snapshot)} ligações aprovadas.</b>"
+        if bad:
+            names = ", ".join(ops.joint_label(state, next(j for j in state.joints if j["id"] == b)) for b in bad)
+            summary += (f"<br><span style='color:{theme.WARN}'>Não aprovadas (ficam sem encaixe se você "
+                        f"aplicar agora): {names}. Clique nelas para ver o motivo.</span>")
+        if self._conn_joint not in results:
+            self.conn_panel.checks.setText(summary)
+        else:
+            self.conn_panel.checks.setText(summary + "<br><br>" + self.conn_panel.checks.text())
+        self.conn_panel.apply_btn.setEnabled(bool(ok))
 
-    def apply_connectors(self, cfg):
+    def apply_connectors(self, _cfg=None):
         if self._conn_joint is None or self._conn_build is None:
             return
-        saved, build = self._conn_build
-        if saved != cfg.to_dict() or not build.valid:
-            self.conn_panel.apply_btn.setEnabled(False)
+        snapshot, final_state, _results, ok = self._conn_build
+        current = {jid: _cfg_sig(cfg) for jid, cfg in self._conn_items()}
+        if current != snapshot or not ok:
+            self._invalidate_build()
             return
-        ops.apply_connectors(self.doc, self._conn_joint, cfg, build)
+        ops.apply_many(self.doc, final_state, ok)
         self._conn_build = None
+        self._conn_checked = (self._conn_checked or set()) - set(ok)
         self.viewport.clear_connector_preview(render=False)
         self.refresh()
         self._fill_joint_list(self._conn_joint)
         self.conn_panel.checks.setText(
-            f"<b style='color:{theme.OK}'>Encaixes aplicados.</b> Dá para desfazer (Ctrl+Z) ou trocar o tipo "
-            "aqui mesmo, sem refazer o corte.")
+            f"<b style='color:{theme.OK}'>Encaixes aplicados em {len(ok)} ligaç{'ão' if len(ok) == 1 else 'ões'}.</b> "
+            "Dá para desfazer (Ctrl+Z) ou trocar o tipo aqui mesmo, sem refazer o corte.")
         self.conn_panel.apply_btn.setEnabled(False)
         self.statusBar().showMessage("Encaixes aplicados às peças.", 8000)
 
     def remove_connectors(self, jid):
         joint = self._joint(jid)
         if joint is None or not joint.get("encaixe"):
-            self.statusBar().showMessage("Esta junta não tem encaixes.", 5000)
+            self.statusBar().showMessage("Esta ligação não tem encaixes aplicados.", 5000)
             return
         ops.remove_connectors(self.doc, jid)
+        self._conn_build = None
         self.viewport.clear_connector_preview(render=False)
         self.refresh()
         self._fill_joint_list(jid)
@@ -1174,10 +1309,10 @@ class MainWindow(QMainWindow):
         part = self.doc.state.part(part_id)
         if part is None:
             return
-        from ..segmentation.brush import Painter
-        mesh, seg = res
+        painter = res
+        mesh, seg = painter.mesh, painter.seg
         self._seg_target = part_id
-        self._painter = Painter(mesh, seg)
+        self._painter = painter
         self.viewport.set_selection([])
         self.tools_dock.hide()
         self.seg_dock.show()
@@ -1200,8 +1335,14 @@ class MainWindow(QMainWindow):
         seg = self._painter.seg
         self.seg_panel.set_parts(seg.parts, seg.counts(), select)
 
-    def _seg_redraw(self, faces=None):
-        self.viewport.update_paint_colors(self._seg_rgb(), faces)
+    def _seg_redraw(self):
+        self.viewport.update_paint_colors(self._seg_rgb())
+
+    def _seg_colors(self, faces):
+        seg = self._painter.seg
+        table = np.array([[int(c * 255) for c in p.color] for p in seg.parts] + [[90, 90, 90]], dtype=np.uint8)
+        lab = seg.labels[faces]
+        return table[np.where(lab >= 0, lab, len(seg.parts))]
 
     def _paint_label(self) -> int:
         if self.seg_panel.erase.isChecked():
@@ -1212,30 +1353,46 @@ class MainWindow(QMainWindow):
         if self._painter is None:
             return
         self._painter.begin_stroke()
+        self._last_paint_pt = None
         tool = self.seg_panel.tool()
         if tool == "balde":
             faces = self._painter.bucket_faces(face, self.seg_panel.max_angle())
-            self._apply_paint(faces)
+            self._apply_paint(faces, render=True)
             self._paint_release()
             return
-        self._paint_drag(face, point)
+        self._paint_drag(face, point, render=True)
 
-    def _paint_drag(self, face, point):
+    def _paint_drag(self, face, point, render=False):
         if self._painter is None:
             return
         tool = self.seg_panel.tool()
         if tool not in ("pincel", "inteligente"):
             return
         angle = self.seg_panel.max_angle() if tool == "inteligente" else None
-        faces = self._painter.brush_faces(face, point, self.seg_panel.radius_mm(), angle)
-        self._apply_paint(faces)
+        r = self.seg_panel.radius_mm()
+        point = np.asarray(point, float)
+        # movimento rápido: preenche o caminho entre o ponto anterior e o atual
+        seeds = [(int(face), point)]
+        last = getattr(self, "_last_paint_pt", None)
+        if last is not None:
+            dist = float(np.linalg.norm(point - last))
+            steps = int(dist / max(r * 0.5, 1e-6))
+            if 0 < steps <= 200:
+                for t in np.linspace(0, 1, steps + 1)[1:-1]:
+                    q = last + (point - last) * t
+                    _, f = self._painter.tree.query(q)
+                    seeds.append((int(f), q))
+        self._last_paint_pt = point
+        faces = np.unique(np.concatenate([self._painter.brush_faces(f, q, r, angle) for f, q in seeds]))
+        self._apply_paint(faces, render=render)
 
-    def _apply_paint(self, faces):
+    def _apply_paint(self, faces, render=False):
         changed = self._painter.paint(faces, self._paint_label())
         if len(changed):
-            self._seg_redraw(changed if len(changed) < len(self._painter.seg.labels) // 4 else None)
+            self.viewport.set_face_colors(changed, self._seg_colors(changed), render=render)
 
     def _paint_release(self):
+        self._last_paint_pt = None
         if self._painter is not None:
             self._seg_refresh_parts()
 
@@ -1245,7 +1402,7 @@ class MainWindow(QMainWindow):
         pos, par = self.viewport.camera_info()
         faces = self._painter.polygon_faces(points, self.viewport.world_to_display, pos, par)
         self._painter.begin_stroke()
-        self._apply_paint(faces)
+        self._apply_paint(faces, render=True)
         self._seg_refresh_parts()
 
     def _seg_history(self, undo: bool):

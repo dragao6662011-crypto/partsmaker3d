@@ -363,21 +363,51 @@ def build_connectors(state, joint_id: str, config):
     return build_joint(bases, joints, joint, config)
 
 
-def apply_connectors(doc: Document, joint_id: str, config, build) -> None:
-    """Aplica um resultado já validado (aprovação do usuário)."""
-    if not build.valid:
-        raise ValueError("Os encaixes não passaram na validação e não foram aplicados.")
-    state = doc.state
+def state_with_connectors(state, joint_id: str, config, build):
+    """Novo estado com o resultado validado aplicado (sem tocar no histórico)."""
     joints = [({**j, "encaixe": config.to_dict()} if j["id"] == joint_id else j) for j in state.joints]
     for pid, mesh in build.meshes.items():
         p = state.part(pid)
         base = p.base_mesh if p.base_mesh is not None else p.mesh
         state = state.replace_part(pid, p.with_(mesh=mesh, base_mesh=base))
-    joint = next(j for j in joints if j["id"] == joint_id)
+    return state.with_joints(joints)
+
+
+def apply_connectors(doc: Document, joint_id: str, config, build) -> None:
+    """Aplica um resultado já validado (aprovação do usuário)."""
+    if not build.valid:
+        raise ValueError("Os encaixes não passaram na validação e não foram aplicados.")
+    state = state_with_connectors(doc.state, joint_id, config, build)
+    joint = next(j for j in state.joints if j["id"] == joint_id)
     kinds = ", ".join(sorted({c.kind for c in config.connectors}))
-    doc.apply(f"Encaixes em {joint_label(state, joint)}", state.with_joints(joints),
+    doc.apply(f"Encaixes em {joint_label(state, joint)}", state,
               {"junta": joint_id, "tipos": kinds, "quantidade": len(config.connectors),
                "perfil": config.profile, "folga_mm": config.clearance})
+
+
+def build_many(state, items):
+    """Gera e valida várias ligações em sequência (pesado: segundo plano).
+
+    Cada ligação aprovada entra no estado antes da próxima, porque uma peça pode ter
+    encaixes em mais de uma ligação (o corpo liga com cabeça, braços e pernas).
+    Devolve (estado final só com as aprovadas, {junta: resultado}).
+    """
+    results = {}
+    for jid, cfg in items:
+        build = build_connectors(state, jid, cfg)
+        results[jid] = build
+        if build.valid:
+            state = state_with_connectors(state, jid, cfg, build)
+    return state, results
+
+
+def apply_many(doc: Document, final_state, applied: list[str]) -> None:
+    """Aplica de uma vez (um passo do histórico) o estado gerado por ``build_many``."""
+    if not applied:
+        raise ValueError("Nenhuma ligação aprovada para aplicar.")
+    labels = [joint_label(final_state, next(j for j in final_state.joints if j["id"] == jid)) for jid in applied]
+    title = f"Encaixes em {labels[0]}" if len(labels) == 1 else f"Encaixes em {len(labels)} ligações"
+    doc.apply(title, final_state, {"ligacoes": labels})
 
 
 def remove_connectors(doc: Document, joint_id: str) -> None:

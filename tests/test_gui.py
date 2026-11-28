@@ -183,10 +183,12 @@ def test_connector_flow(win, qtbot, models, tmp_path):
     win.toggle_explode(False)
     win.toggle_section(False)
 
-    win.build_connectors(win.conn_panel.config())
+    jid0 = win.doc.state.valid_joints()[0]["id"]
+    assert win.conn_panel.checked_joints() == [jid0]  # marcada por padrão
+    win.build_connectors()
     wait_idle(qtbot, win)
     assert win.conn_panel.apply_btn.isEnabled(), win.conn_panel.checks.text()
-    win.apply_connectors(win.conn_panel.config())
+    win.apply_connectors()
     assert win.doc.state.valid_joints()[0]["encaixe"] is not None
     vol_after = sorted(p.mesh.volume for p in win.doc.parts)
     assert vol_after != vol_before
@@ -194,9 +196,10 @@ def test_connector_flow(win, qtbot, models, tmp_path):
 
     # trocar o tipo sem refazer o corte
     win.conn_panel.suggestions.setCurrentRow(1)
-    win.build_connectors(win.conn_panel.config())
+    qtbot.waitUntil(lambda: win.conn_panel.checked_joints() == [jid0], timeout=3000)  # trocar o tipo marca
+    win.build_connectors()
     wait_idle(qtbot, win)
-    win.apply_connectors(win.conn_panel.config())
+    win.apply_connectors()
     assert len(win.doc.parts) == 2
 
     win.remove_connectors(win.doc.state.valid_joints()[0]["id"])
@@ -307,6 +310,29 @@ def test_parts_mode_flow(win, qtbot, models):
     assert all(p.mesh.is_watertight for p in win.doc.parts)
     assert len(win.doc.state.valid_joints()) >= 5
     assert win.conn_dock.isVisible()
+
+    # encaixes em várias ligações de uma vez; o usuário escolhe quais
+    joints = win.doc.state.valid_joints()
+    checked = win.conn_panel.checked_joints()
+    assert len(checked) >= 3, checked
+    skip = checked[0]
+    lst = win.conn_panel.joints  # como o usuário: clica na caixinha
+    lst.item(win.conn_panel._joint_ids.index(skip)).setCheckState(Qt.Unchecked)
+    assert skip not in win.conn_panel.checked_joints()
+    want = win.conn_panel.checked_joints()
+    win.build_connectors()
+    wait_idle(qtbot, win)
+    assert win.conn_panel.apply_btn.isEnabled(), win.conn_panel.checks.text()
+    ok = win._conn_build[3]
+    assert len(ok) >= 2
+    win.apply_connectors()
+    done = {j["id"] for j in win.doc.state.valid_joints() if j.get("encaixe")}
+    assert done == set(ok) and skip not in done
+    assert all(p.mesh.is_watertight for p in win.doc.parts)
+    assert len(win.doc.parts) == len({j["a"] for j in joints} | {j["b"] for j in joints})
+    win.undo()  # um único passo desfaz todas
+    assert not any(j.get("encaixe") for j in win.doc.state.valid_joints())
+    del want
     win.close_connectors()
     win.undo()
     assert len(win.doc.parts) == 1

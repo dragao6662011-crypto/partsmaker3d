@@ -213,6 +213,12 @@ Módulos (`partsmaker3d/connectors/`):
   um resultado aprovado.
 * `calibration.py`: peça de calibração de folgas.
 
+**Várias ligações de uma vez**: a tela lista todas as juntas com caixinhas. `ops.build_many` gera
+e valida as marcadas em sequência, e cada uma aprovada entra no estado antes da próxima (o corpo
+recebe encaixes do pescoço, dos ombros e das pernas). `ops.apply_many` aplica o estado final num
+único passo do histórico. As análises de contato de cada junta ficam em cache enquanto as malhas
+não mudam.
+
 Transformações rígidas das duas peças movem junto o plano da junta. Escala e reparo
 "assam" os encaixes na malha e removem a junta, porque a folga não pode ser escalada.
 
@@ -249,6 +255,16 @@ pincel → corte seguindo as cores. Módulos em `partsmaker3d/segmentation/`:
 Na tela, o visualizador troca o estilo de interação: botão esquerdo usa a ferramenta, o direito
 gira. O ponto clicado vem de um `vtkCellPicker` com `vtkStaticCellLocator` (rápido em malhas grandes)
 e as cores são um array por face atualizado só onde mudou.
+
+Desempenho da pintura (causa do travamento da primeira versão: a cada movimento do mouse a malha
+inteira era reenviada à placa de vídeo, a tela redesenhada e o cursor recriado):
+
+* a malha é dividida em blocos espaciais de até 40 mil faces, um ator e um localizador por bloco;
+  uma pincelada só reenvia as cores dos blocos tocados;
+* os movimentos do mouse são juntados por um temporizador de 25 ms (no máximo um desenho por tique);
+* o cursor é criado uma vez e só é movido;
+* o `Painter` (vizinhança, ângulos das dobras, árvore KD) é montado em segundo plano;
+* pinceladas rápidas são interpoladas ao longo do caminho para não deixar falhas.
 
 `ops.apply_split` troca a peça pelas novas num único passo do histórico e cria uma junta por ligação.
 As sugestões de encaixe passam por `ops.suggest_connectors`, que gera e valida cada opção e

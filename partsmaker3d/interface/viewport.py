@@ -76,7 +76,7 @@ class Viewport(QWidget):
         self._section_origin = None
         self._ghost: set[str] = set()
         self._preview_names: list[str] = []
-        self._paint_poly = None
+        self._paint_chunks = None
         self._paint_part = None
         self._old_style = None
         self._section_names: list[str] = []
@@ -535,59 +535,109 @@ class Viewport(QWidget):
     # ------------------------------------------------- pintura das partes
     @property
     def in_paint_mode(self) -> bool:
-        return getattr(self, "_paint_poly", None) is not None
+        return getattr(self, "_paint_chunks", None) is not None
 
     def enter_paint_mode(self, part_id: str, mesh, rgb: np.ndarray) -> None:
         """Mostra a malha com uma cor por face e liga o pincel.
 
         Botão esquerdo: ferramenta atual. Botão direito: girar. Roda: zoom. Meio: mover.
+
+        Desempenho (malhas de milhões de triângulos):
+        * a malha é dividida em blocos; pintar só reenvia à placa de vídeo os blocos que mudaram;
+        * os movimentos do mouse são juntados e processados no máximo ~40 vezes por segundo,
+          com um único desenho da tela por vez (antes cada evento pintava e redesenhava);
+        * o cursor do pincel é criado uma vez e só muda de lugar.
         """
         import vtk
+        from PySide6.QtCore import QTimer
+        from vtk.util.numpy_support import vtk_to_numpy
         self.exit_paint_mode(render=False)
         self._paint_part = part_id
         if part_id in self._actors:
             self._actors[part_id].SetVisibility(False)
-        poly = to_polydata(mesh)
-        poly.cell_data["rgb"] = np.asarray(rgb, dtype=np.uint8)
-        self._paint_poly = poly
-        actor = self.plotter.add_mesh(poly, scalars="rgb", rgb=True, name="paint-mesh", pickable=True,
-                                      render=False, reset_camera=False, specular=0.15)
-        actor.GetProperty().SetInterpolationToFlat()
-        self._paint_actor = actor
-        loc = vtk.vtkStaticCellLocator()
-        loc.SetDataSet(poly)
-        loc.BuildLocator()
+        faces = np.asarray(mesh.faces)
+        verts = np.asarray(mesh.vertices, dtype=np.float64)
+        groups = _spatial_chunks(np.asarray(mesh.triangles_center), max_faces=40000)
+        self._paint_chunks = []  # (faces globais, actor, array vtk, view numpy)
+        self._chunk_of = np.empty(len(faces), dtype=np.int32)
+        self._local_of = np.empty(len(faces), dtype=np.int64)
         self._paint_picker = vtk.vtkCellPicker()
         self._paint_picker.SetTolerance(0.0005)
-        self._paint_picker.AddLocator(loc)
         self._paint_picker.PickFromListOn()
-        self._paint_picker.AddPickList(actor)
+        rgb = np.asarray(rgb, dtype=np.uint8)
+        for k, idx in enumerate(groups):
+            f = faces[idx]
+            used, inv = np.unique(f.ravel(), return_inverse=True)
+            cells = np.hstack([np.full((len(idx), 1), 3, dtype=np.int64), inv.reshape(-1, 3)])
+            poly = pv.PolyData(verts[used], cells.ravel())
+            poly.cell_data["rgb"] = rgb[idx]
+            actor = self.plotter.add_mesh(poly, scalars="rgb", rgb=True, name=f"paint-{k}", pickable=True,
+                                          render=False, reset_camera=False, specular=0.15)
+            actor.GetProperty().SetInterpolationToFlat()
+            arr = poly.GetCellData().GetArray("rgb")
+            loc = vtk.vtkStaticCellLocator()
+            loc.SetDataSet(poly)
+            loc.BuildLocator()
+            self._paint_picker.AddLocator(loc)
+            self._paint_picker.AddPickList(actor)
+            self._paint_chunks.append((idx, actor, arr, vtk_to_numpy(arr), loc))
+            self._chunk_of[idx] = k
+            self._local_of[idx] = np.arange(len(idx))
+        self._actor_chunk = {id(c[1]): k for k, c in enumerate(self._paint_chunks)}
         self._paint_tool = "pincel"
         self._paint_radius = 3.0
         self._stroke = None
         self._poly_points = []
+        self._pending_move = None
+        self._needs_render = False
+        cursor = pv.Sphere(radius=1.0, theta_resolution=24, phi_resolution=12)
+        self._cursor_actor = self.plotter.add_mesh(cursor, color="white", style="wireframe", line_width=1,
+                                                   opacity=0.6, name="paint-cursor", pickable=False,
+                                                   render=False, reset_camera=False, lighting=False)
+        self._cursor_actor.SetVisibility(False)
+        self._paint_timer = QTimer(self)
+        self._paint_timer.setInterval(25)
+        self._paint_timer.timeout.connect(self._paint_tick)
+        self._paint_timer.start()
         self._install_paint_style()
         self.plotter.render()
 
     def set_paint_tool(self, tool: str, radius: float) -> None:
-        self._paint_tool = tool
-        self._paint_radius = float(radius)
-        if tool not in ("pincel", "inteligente"):
-            self.plotter.remove_actor("paint-cursor", render=False)
-        self.plotter.render()
-
-    def update_paint_colors(self, rgb: np.ndarray, faces=None) -> None:
         if not self.in_paint_mode:
             return
-        arr = self._paint_actor.GetMapper().GetInput().GetCellData().GetArray("rgb")
-        from vtk.util.numpy_support import vtk_to_numpy
-        view = vtk_to_numpy(arr)
-        if faces is None:
-            view[:] = rgb
-        else:
-            view[faces] = rgb[faces]
-        arr.Modified()
-        self.plotter.render()
+        self._paint_tool = tool
+        self._paint_radius = float(radius)
+        self._cursor_actor.SetScale(self._paint_radius)
+        if tool not in ("pincel", "inteligente"):
+            self._cursor_actor.SetVisibility(False)
+        self.request_render()
+
+    def request_render(self) -> None:
+        """Redesenha no próximo ciclo (junta vários pedidos num desenho só)."""
+        self._needs_render = True
+
+    def update_paint_colors(self, rgb: np.ndarray, render: bool = True) -> None:
+        """Troca todas as cores (``rgb``: uma linha por face)."""
+        if not self.in_paint_mode:
+            return
+        for idx, _actor, arr, view, _loc in self._paint_chunks:
+            view[:] = rgb[idx]
+            arr.Modified()
+        self.plotter.render() if render else self.request_render()
+
+    def set_face_colors(self, faces, colors, render: bool = False) -> None:
+        """Troca a cor só destas faces; só os blocos afetados são reenviados à placa de vídeo."""
+        if not self.in_paint_mode or len(faces) == 0:
+            return
+        faces = np.asarray(faces, dtype=np.int64)
+        colors = np.asarray(colors, dtype=np.uint8)
+        ch = self._chunk_of[faces]
+        for k in np.unique(ch):
+            m = ch == k
+            _idx, _actor, arr, view, _loc = self._paint_chunks[k]
+            view[self._local_of[faces[m]]] = colors[m]
+            arr.Modified()
+        self.plotter.render() if render else self.request_render()
 
     def pick_paint(self, x: int, y: int):
         if not self.in_paint_mode:
@@ -595,9 +645,10 @@ class Viewport(QWidget):
         if not self._paint_picker.Pick(x, y, 0, self.plotter.renderer):
             return None, None
         cid = self._paint_picker.GetCellId()
-        if cid < 0:
+        k = self._actor_chunk.get(id(self._paint_picker.GetActor()))
+        if cid < 0 or k is None:
             return None, None
-        return int(cid), np.array(self._paint_picker.GetPickPosition())
+        return int(self._paint_chunks[k][0][cid]), np.array(self._paint_picker.GetPickPosition())
 
     def world_to_display(self, pts: np.ndarray) -> np.ndarray:
         """Projeta pontos 3D para a tela (pixels do VTK, origem embaixo à esquerda)."""
@@ -617,6 +668,33 @@ class Viewport(QWidget):
         par = np.array(cam.GetDirectionOfProjection()) if cam.GetParallelProjection() else None
         return np.array(cam.GetPosition()), par
 
+    def _paint_tick(self) -> None:
+        """Processa o último movimento do mouse (os intermediários são descartados)."""
+        pending, self._pending_move = self._pending_move, None
+        if pending is not None:
+            x, y, stroke = pending
+            if stroke in ("retangulo", "laco"):
+                self._draw_lasso(stroke)
+            elif self._paint_tool in ("pincel", "inteligente"):
+                face, pt = self.pick_paint(x, y)
+                if face is not None and stroke in ("pincel", "inteligente"):
+                    self.paint_dragged.emit(face, pt)
+                self._move_cursor(pt)
+        if self._needs_render:
+            self._needs_render = False
+            self.plotter.render()
+
+    def _move_cursor(self, pt) -> None:
+        if pt is None:
+            if self._cursor_actor.GetVisibility():
+                self._cursor_actor.SetVisibility(False)
+                self.request_render()
+            return
+        self._cursor_actor.SetPosition(*pt)
+        self._cursor_actor.SetScale(self._paint_radius)
+        self._cursor_actor.SetVisibility(True)
+        self.request_render()
+
     def _install_paint_style(self) -> None:
         import vtk
         view = self
@@ -627,11 +705,15 @@ class Viewport(QWidget):
                 self.AddObserver("LeftButtonPressEvent", self._left_down)
                 self.AddObserver("LeftButtonReleaseEvent", self._left_up)
                 self.AddObserver("MouseMoveEvent", self._move)
-                self.AddObserver("RightButtonPressEvent", lambda o, e: self.OnLeftButtonDown())
+                self.AddObserver("RightButtonPressEvent", self._right_down)
                 self.AddObserver("RightButtonReleaseEvent", lambda o, e: self.OnLeftButtonUp())
 
             def _pos(self):
                 return self.GetInteractor().GetEventPosition()
+
+            def _right_down(self, obj, evt):
+                view._cursor_actor.SetVisibility(False)
+                self.OnLeftButtonDown()
 
             def _left_down(self, obj, evt):
                 tool = view._paint_tool
@@ -654,6 +736,7 @@ class Viewport(QWidget):
                 if tool is None:
                     self.OnLeftButtonUp()
                     return
+                view._pending_move = None
                 if tool in ("retangulo", "laco"):
                     pts = view._poly_points
                     view._poly_points = []
@@ -663,7 +746,7 @@ class Viewport(QWidget):
                         pts = [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]
                     if len(pts) >= 3:
                         view.polygon_drawn.emit(pts)
-                    view.plotter.render()
+                    view.request_render()
                     return
                 view.paint_released.emit()
 
@@ -675,31 +758,18 @@ class Viewport(QWidget):
                         view._poly_points.append((x, y))
                     else:
                         view._poly_points = [view._poly_points[0], (x, y)]
-                    view._draw_lasso(tool)
+                    view._pending_move = (x, y, tool)
                     return
                 if tool in ("pincel", "inteligente"):
-                    face, pt = view.pick_paint(x, y)
-                    if face is not None:
-                        view.paint_dragged.emit(face, pt)
-                        view._draw_cursor(pt)
+                    view._pending_move = (x, y, tool)
                     return
-                if view._paint_tool in ("pincel", "inteligente") and tool is None:
-                    face, pt = view.pick_paint(x, y)
-                    view._draw_cursor(pt)
+                if view._paint_tool in ("pincel", "inteligente"):
+                    view._pending_move = (x, y, None)  # só o cursor
                 self.OnMouseMove()
 
         self._old_style = self.plotter.iren.interactor.GetInteractorStyle()
         self._paint_style = PaintStyle()
         self.plotter.iren.interactor.SetInteractorStyle(self._paint_style)
-
-    def _draw_cursor(self, pt) -> None:
-        if pt is None:
-            self.plotter.remove_actor("paint-cursor", render=False)
-        else:
-            sphere = pv.Sphere(radius=self._paint_radius, center=tuple(pt), theta_resolution=20, phi_resolution=12)
-            self.plotter.add_mesh(sphere, color="white", opacity=0.25, name="paint-cursor", pickable=False,
-                                  render=False, reset_camera=False, lighting=False)
-        self.plotter.render()
 
     def _draw_lasso(self, tool) -> None:
         pts = list(self._poly_points)
@@ -721,29 +791,33 @@ class Viewport(QWidget):
         pd = vtk.vtkPolyData()
         pd.SetPoints(points)
         pd.SetLines(cells)
-        mapper = vtk.vtkPolyDataMapper2D()
-        mapper.SetInputData(pd)
-        actor = vtk.vtkActor2D()
-        actor.SetMapper(mapper)
-        actor.GetProperty().SetColor(1.0, 0.85, 0.3)
-        actor.GetProperty().SetLineWidth(2)
-        self.plotter.remove_actor("paint-lasso", render=False)
-        self.plotter.add_actor(actor, name="paint-lasso", reset_camera=False, render=False, pickable=False)
-        self.plotter.render()
+        if getattr(self, "_lasso_actor", None) is None or self.plotter.actors.get("paint-lasso") is None:
+            mapper = vtk.vtkPolyDataMapper2D()
+            actor = vtk.vtkActor2D()
+            actor.SetMapper(mapper)
+            actor.GetProperty().SetColor(1.0, 0.85, 0.3)
+            actor.GetProperty().SetLineWidth(2)
+            self._lasso_actor = actor
+            self.plotter.add_actor(actor, name="paint-lasso", reset_camera=False, render=False, pickable=False)
+        self._lasso_actor.GetMapper().SetInputData(pd)
+        self.request_render()
 
     def exit_paint_mode(self, render: bool = True) -> None:
         if not self.in_paint_mode:
             return
-        for name in ("paint-mesh", "paint-cursor", "paint-lasso"):
+        self._paint_timer.stop()
+        for k in range(len(self._paint_chunks)):
+            self.plotter.remove_actor(f"paint-{k}", render=False)
+        for name in ("paint-cursor", "paint-lasso"):
             self.plotter.remove_actor(name, render=False)
+        self._lasso_actor = None
         if getattr(self, "_old_style", None) is not None:
             self.plotter.iren.interactor.SetInteractorStyle(self._old_style)
             self._old_style = None
         pid = self._paint_part
         if pid in self._actors:
             self._actors[pid].SetVisibility(self._visible.get(pid, True))
-        self._paint_poly = None
-        self._paint_actor = None
+        self._paint_chunks = None
         self._paint_part = None
         if render:
             self.plotter.render()
@@ -754,6 +828,23 @@ class Viewport(QWidget):
         except Exception:  # noqa: BLE001
             pass
         return super().close()
+
+
+def _spatial_chunks(centers: np.ndarray, max_faces: int = 40000) -> list[np.ndarray]:
+    """Divide as faces em blocos vizinhos no espaço (corta ao meio no eixo mais comprido)."""
+    out = []
+    stack = [np.arange(len(centers))]
+    while stack:
+        idx = stack.pop()
+        if len(idx) <= max_faces:
+            out.append(idx)
+            continue
+        c = centers[idx]
+        ax = int(np.argmax(c.max(axis=0) - c.min(axis=0)))
+        order = np.argsort(c[:, ax], kind="stable")
+        half = len(idx) // 2
+        stack += [idx[order[:half]], idx[order[half:]]]
+    return out
 
 
 def _nice_step(raw: float) -> float:

@@ -88,11 +88,21 @@ class Painter:
         return np.fromiter(seen, dtype=np.int64)
 
     def brush_faces(self, face: int, point, radius: float, max_angle: float | None = None) -> np.ndarray:
-        near = self.tree.query_ball_point(np.asarray(point, float), r=float(radius))
-        allowed = np.zeros(len(self.centers), bool)
-        allowed[near] = True
-        allowed[face] = True
-        return self._bfs(int(face), allowed, max_angle)
+        near = np.asarray(self.tree.query_ball_point(np.asarray(point, float), r=float(radius)), dtype=np.int64)
+        if not np.any(near == face):
+            near = np.append(near, face)
+        if len(near) <= 256:
+            allowed = np.zeros(len(self.centers), bool)
+            allowed[near] = True
+            return self._bfs(int(face), allowed, max_angle)
+        # muitas faces: componente conectado vetorizado (rápido mesmo com pincel grande)
+        sub = self.csr[near][:, near].tocsr()
+        if max_angle is not None:
+            sub.data[sub.data > max_angle] = 0
+            sub.eliminate_zeros()
+        _, comp = connected_components(sub, directed=False)
+        seed = int(np.nonzero(near == face)[0][0])
+        return near[comp == comp[seed]]
 
     def bucket_faces(self, face: int, max_angle: float) -> np.ndarray:
         lab = self.seg.labels

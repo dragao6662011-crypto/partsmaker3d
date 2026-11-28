@@ -56,6 +56,13 @@ para o fatiador, sem precisar dominar Blender ou modelagem.
 
 Depois de cortar, clique em **Criar encaixes** (atalho **J**). Nada muda no projeto antes de **Aplicar**.
 
+No topo do painel fica a **lista de ligações** (pescoço, ombros, pernas, base…). Marque a caixinha
+das ligações que devem receber encaixe; as que têm sugestão segura já vêm marcadas ("Marcar todas" e
+"Desmarcar todas" ajudam). Clique no nome de uma ligação para ver e ajustar o encaixe dela. **Gerar e
+validar** e **Aplicar** valem para todas as marcadas de uma vez (um único Ctrl+Z desfaz todas), e
+cada ligação mostra se foi aprovada (✓) ou não (✗). As não aprovadas ficam sem encaixe e o motivo
+aparece ao clicar nelas.
+
 1. **Analisar**: o programa mede a superfície de contato entre as duas peças (área, formato,
    maior círculo que cabe, inclinação) e quanta profundidade há em cada lado.
 2. **Escolher**: aparecem sugestões já dimensionadas para caber (★ = recomendada). Contato
@@ -68,7 +75,8 @@ Depois de cortar, clique em **Criar encaixes** (atalho **J**). Nada muda no proj
 4. **Gerar e validar**: o pino é unido a uma peça e a cavidade (com a folga) é subtraída da outra. A
    validação confere: pino na peça certa, cavidade subtraída, sem interferência, folga correta,
    não fura a superfície externa, parede mínima respeitada, encaixes sem colisão entre si, peças
-   montam na direção certa e continuam fechadas. Só com tudo aprovado o botão **Aplicar** libera.
+   montam na direção certa e continuam fechadas. **Aplicar** libera quando pelo menos uma ligação
+   marcada é aprovada.
 5. **Trocar depois**: volte em Criar encaixes e escolha outro tipo; o corte não precisa ser refeito.
    "Remover encaixes" devolve as peças ao corte original. Tudo entra no Desfazer.
 
@@ -113,10 +121,13 @@ personagem de pé (Funko, boneco, figura).
    um **corte plano só dentro da ligação** (o pescoço é cortado só no pescoço; o cabelo que desce ao
    lado continua inteiro na cabeça), e a face plana deixa o encaixe firme. Todas as peças saem fechadas
    e verificadas, com o nome e a cor da pintura. Um único Ctrl+Z desfaz tudo.
-4. Em seguida abre a tela de encaixes, com uma junta para cada ligação. Só aparecem sugestões de
-   encaixe que passaram na validação.
+4. Em seguida abre a tela de encaixes, com todas as ligações na lista para você marcar quais
+   recebem encaixe. Só aparecem sugestões de encaixe que passaram na validação.
 
 ![Peças separadas](docs/img/partes_separadas.png)
+
+A pintura continua leve mesmo em modelos com milhões de triângulos: o modelo é dividido em blocos,
+cada pincelada só atualiza os blocos que mudaram e a tela é redesenhada no máximo 40 vezes por segundo.
 
 Se uma fronteira pintada não dá a volta numa ligação (uma mancha no meio do rosto, por exemplo),
 ela é ignorada e o programa avisa antes de separar. O **Corte por plano** continua disponível

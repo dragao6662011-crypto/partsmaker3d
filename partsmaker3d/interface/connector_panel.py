@@ -25,6 +25,7 @@ class ConnectorPanel(QWidget):
     apply_requested = Signal(object)
     remove_requested = Signal(str)
     profiles_requested = Signal()
+    selection_changed = Signal()  # marcou/desmarcou ligações
     closed = Signal()
 
     def __init__(self, parent=None):
@@ -50,16 +51,30 @@ class ConnectorPanel(QWidget):
         title = QLabel("Encaixes")
         title.setObjectName("Headline")
         lay.addWidget(title)
-        hint = QLabel("1 Analisar → 2 Escolher → 3 Gerar e validar → 4 Aplicar. "
-                      "Nada muda no projeto antes de Aplicar, e dá para trocar o encaixe depois.")
+        hint = QLabel("Marque as ligações que devem receber encaixe e clique numa delas para ver ou trocar "
+                      "o encaixe. Depois: Gerar e validar → Aplicar (todas as marcadas de uma vez). "
+                      "Nada muda no projeto antes de Aplicar.")
         hint.setObjectName("Hint")
         hint.setWordWrap(True)
         lay.addWidget(hint)
 
-        self.joint = QComboBox()
-        self.joint.setToolTip("Par de peças criado por um corte")
-        self.joint.currentIndexChanged.connect(self._joint_changed)
-        lay.addWidget(self.joint)
+        lay.addWidget(self._section("Ligações (peças cortadas)"))
+        self.joints = QListWidget()
+        self.joints.setMaximumHeight(170)
+        self.joints.setToolTip("Marque as ligações que devem receber encaixe. Clique para ver os detalhes. "
+                               "Também dá para clicar numa peça no 3D.")
+        self.joints.currentRowChanged.connect(self._joint_changed)
+        self.joints.itemChanged.connect(self._joint_checked)
+        lay.addWidget(self.joints)
+        jrow = QHBoxLayout()
+        all_btn = QPushButton("Marcar todas")
+        all_btn.clicked.connect(lambda: self._check_all(True))
+        none_btn = QPushButton("Desmarcar todas")
+        none_btn.clicked.connect(lambda: self._check_all(False))
+        jrow.addWidget(all_btn)
+        jrow.addWidget(none_btn)
+        lay.addLayout(jrow)
+        lay.addWidget(self._section("Ligação selecionada"))
 
         self.analysis = QLabel("—")
         self.analysis.setWordWrap(True)
@@ -137,17 +152,20 @@ class ConnectorPanel(QWidget):
 
         b1 = QHBoxLayout()
         self.build_btn = QPushButton(theme.icon("analyze"), "Gerar e validar")
-        self.build_btn.clicked.connect(lambda: self._cfg and self.build_requested.emit(self.config()))
+        self.build_btn.setToolTip("Gera e valida os encaixes de todas as ligações marcadas")
+        self.build_btn.clicked.connect(lambda: self.build_requested.emit(None))
         self.apply_btn = QPushButton(theme.icon("connector"), "Aplicar")
+        self.apply_btn.setToolTip("Aplica de uma vez os encaixes aprovados de todas as ligações marcadas")
         self.apply_btn.setObjectName("Primary")
         self.apply_btn.setEnabled(False)
-        self.apply_btn.clicked.connect(lambda: self.apply_requested.emit(self.config()))
+        self.apply_btn.clicked.connect(lambda: self.apply_requested.emit(None))
         b1.addWidget(self.build_btn)
         b1.addWidget(self.apply_btn, 1)
         lay.addLayout(b1)
         b2 = QHBoxLayout()
         self.remove_btn = QPushButton("Remover encaixes")
-        self.remove_btn.clicked.connect(lambda: self.remove_requested.emit(self.joint.currentData() or ""))
+        self.remove_btn.setToolTip("Remove os encaixes já aplicados da ligação selecionada")
+        self.remove_btn.clicked.connect(lambda: self.remove_requested.emit(self.current_joint() or ""))
         close = QPushButton("Fechar")
         close.setShortcut("Esc")
         close.clicked.connect(self.closed)
@@ -205,17 +223,51 @@ class ConnectorPanel(QWidget):
         return next((p for p in self.profiles if p.name == name), self.profiles[0])
 
     # -------------------------------------------------------------- dados
-    def set_joints(self, items: list[tuple[str, str, bool]], select: str | None = None):
-        """items: (id, rótulo, tem_encaixe)."""
-        self.joint.blockSignals(True)
-        self.joint.clear()
-        for jid, label, has in items:
-            self.joint.addItem(("● " if has else "") + label, jid)
-        if select:
-            i = self.joint.findData(select)
-            if i >= 0:
-                self.joint.setCurrentIndex(i)
-        self.joint.blockSignals(False)
+    def set_joints(self, items, select: str | None = None):
+        """items: (id, rótulo, situação, marcada)."""
+        self._joint_ids = [it[0] for it in items]
+        self.joints.blockSignals(True)
+        cur = select or self.current_joint()
+        self.joints.clear()
+        for jid, label, status, checked in items:
+            it = QListWidgetItem(label + (f"  ·  {status}" if status else ""))
+            it.setFlags(it.flags() | Qt.ItemIsUserCheckable)
+            it.setCheckState(Qt.Checked if checked else Qt.Unchecked)
+            it.setData(Qt.UserRole, jid)
+            self.joints.addItem(it)
+        if cur in self._joint_ids:
+            self.joints.setCurrentRow(self._joint_ids.index(cur))
+        self.joints.blockSignals(False)
+
+    def current_joint(self):
+        it = self.joints.currentItem()
+        return it.data(Qt.UserRole) if it else None
+
+    def select_joint(self, jid):
+        if jid in getattr(self, "_joint_ids", []):
+            self.joints.setCurrentRow(self._joint_ids.index(jid))
+
+    def checked_joints(self) -> list[str]:
+        return [self.joints.item(i).data(Qt.UserRole) for i in range(self.joints.count())
+                if self.joints.item(i).checkState() == Qt.Checked]
+
+    def set_checked(self, jid, on: bool):
+        for i in range(self.joints.count()):
+            it = self.joints.item(i)
+            if it.data(Qt.UserRole) == jid:
+                self.joints.blockSignals(True)
+                it.setCheckState(Qt.Checked if on else Qt.Unchecked)
+                self.joints.blockSignals(False)
+
+    def _check_all(self, on: bool):
+        self.joints.blockSignals(True)
+        for i in range(self.joints.count()):
+            self.joints.item(i).setCheckState(Qt.Checked if on else Qt.Unchecked)
+        self.joints.blockSignals(False)
+        self.selection_changed.emit()
+
+    def _joint_checked(self, _item):
+        self.selection_changed.emit()
 
     def set_part_names(self, name_a: str, name_b: str, pin_on: str = "b"):
         self._names = (name_a, name_b)
@@ -391,7 +443,7 @@ class ConnectorPanel(QWidget):
         self._invalidate()
 
     def _joint_changed(self, *_):
-        jid = self.joint.currentData()
+        jid = self.current_joint()
         if jid:
             self.joint_selected.emit(jid)
 
@@ -402,8 +454,7 @@ class ConnectorPanel(QWidget):
             mark = "✓" if c.ok else "✗"
             rows.append(f"<span style='color:{color}'>{mark}</span> {c.label}"
                         f"<br><span style='color:{theme.TEXT_DIM}'>&nbsp;&nbsp;&nbsp;{c.detail}</span>")
-        head = (f"<b style='color:{theme.OK}'>Tudo certo. Clique em Aplicar para confirmar.</b>"
+        head = (f"<b style='color:{theme.OK}'>Esta ligação foi aprovada.</b>"
                 if build.valid else
-                f"<b style='color:{theme.ERR}'>Não aprovado: ajuste o tamanho ou a posição.</b>")
+                f"<b style='color:{theme.ERR}'>Esta ligação não foi aprovada: ajuste o tamanho ou a posição.</b>")
         self.checks.setText(head + "<br>" + "<br>".join(rows))
-        self.apply_btn.setEnabled(build.valid)
