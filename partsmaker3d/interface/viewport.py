@@ -34,7 +34,11 @@ class Viewport(QWidget):
         self.plotter = QtInteractor(self, auto_update=False)
         layout.addWidget(self.plotter.interactor)
         self.plotter.set_background("#1a1d23", top="#3a4150")
-        self.plotter.enable_anti_aliasing("ssaa") if hasattr(self.plotter, "enable_anti_aliasing") else None
+        # FXAA: suavização de bordas barata (a SSAA renderizava 4x os pixels e pesava ao girar)
+        try:
+            self.plotter.enable_anti_aliasing("fxaa")
+        except Exception:  # noqa: BLE001
+            pass
         self._axes = self.plotter.add_axes(color="white", labels_off=False)
         self._actors: dict[str, object] = {}
         self._meshes: dict[str, int] = {}  # id da peça -> id(malha) desenhada
@@ -249,14 +253,38 @@ class Viewport(QWidget):
         return self._cut_part_id is not None
 
     def enter_cut_mode(self, part, plane, other_color) -> None:
+        """Mostra o plano e a prévia do corte.
+
+        Desempenho: a prévia NÃO recorta a malha. Ela pinta cada vértice conforme
+        o lado do plano (um array numérico atualizado em milissegundos), então
+        mover o plano ou girar a câmera continua leve mesmo em malhas grandes.
+        O plano desenhado não é clicável: arrastar sobre o modelo sempre gira a
+        câmera; o plano só se move pelas alças (esfera = mover, seta = girar).
+        """
         self.exit_cut_mode(render=False)
         self._cut_part_id = part.id
-        self._cut_polydata = to_polydata(part.mesh)
         self._cut_colors = (part.color, other_color)
         actor = self._actors.get(part.id)
         if actor is not None:
             actor.SetVisibility(False)
         lo, hi = part.mesh.bounds
+        self._cut_size = float(np.linalg.norm(hi - lo)) * 0.75
+        poly = to_polydata(part.mesh)
+        smooth = len(part.mesh.faces) > 2000
+        if smooth:  # normais calculadas uma única vez
+            poly = poly.compute_normals(split_vertices=True, feature_angle=40, cell_normals=False)
+        poly.point_data["lado"] = np.ones(poly.n_points)
+        from matplotlib.colors import ListedColormap
+        cmap = ListedColormap([self._cut_colors[1], self._cut_colors[0]])
+        prev = self.plotter.add_mesh(
+            poly, scalars="lado", cmap=cmap, clim=[-1e-9, 1e-9], show_scalar_bar=False,
+            smooth_shading=False, specular=0.25, name="cut-preview", pickable=False, render=False, reset_camera=False,
+            interpolate_before_map=True,
+        )
+        if smooth:
+            prev.GetProperty().SetInterpolationToPhong()
+        self._cut_polydata = poly
+        self._cut_points = np.asarray(poly.points)
         pad = (hi - lo) * 0.15 + 1e-6
         bounds = [lo[0] - pad[0], hi[0] + pad[0], lo[1] - pad[1], hi[1] + pad[1], lo[2] - pad[2], hi[2] + pad[2]]
         self._plane_widget = self.plotter.add_plane_widget(
@@ -266,13 +294,13 @@ class Viewport(QWidget):
         )
         w = self._plane_widget
         if hasattr(w, "SetDrawPlane"):
-            w.SetDrawPlane(True)
-        if hasattr(w, "GetPlaneProperty"):
-            w.GetPlaneProperty().SetOpacity(0.22)
-            w.GetPlaneProperty().SetColor(1.0, 0.7, 0.3)
-        if hasattr(w, "GetSelectedPlaneProperty"):
-            w.GetSelectedPlaneProperty().SetOpacity(0.32)
-            w.GetSelectedPlaneProperty().SetColor(1.0, 0.75, 0.35)
+            w.SetDrawPlane(False)  # o plano visível é um ator próprio, não clicável
+        if hasattr(w, "SetOutlineTranslation"):
+            w.SetOutlineTranslation(False)
+        if hasattr(w, "GetOutlineProperty"):
+            w.GetOutlineProperty().SetOpacity(0.0)
+        if hasattr(w, "GetEdgesProperty"):
+            w.GetEdgesProperty().SetOpacity(0.0)
         self.update_cut_preview(plane, True)
 
     def _on_widget(self, normal, origin):
@@ -291,33 +319,36 @@ class Viewport(QWidget):
         finally:
             self._setting_widget = False
 
+    def _draw_plane(self, plane) -> None:
+        quad = pv.Plane(center=tuple(plane.o), direction=tuple(plane.n),
+                        i_size=self._cut_size, j_size=self._cut_size)
+        self.plotter.add_mesh(quad, color=(1.0, 0.7, 0.3), opacity=0.22, name="cut-plane", pickable=False,
+                              render=False, reset_camera=False, show_edges=False, lighting=False)
+        edge = quad.extract_feature_edges(boundary_edges=True, feature_edges=False, manifold_edges=False)
+        self.plotter.add_mesh(edge, color=(1.0, 0.6, 0.2), line_width=2, name="cut-plane-edge",
+                              pickable=False, render=False, reset_camera=False)
+
     def update_cut_preview(self, plane, show: bool) -> None:
-        p = self.plotter
-        for name in ("cut-pos", "cut-neg", "cut-whole"):
-            p.remove_actor(name, render=False)
         if self._cut_polydata is None:
             return
-        if show:
-            neg, pos = self._cut_polydata.clip(normal=tuple(plane.n), origin=tuple(plane.o), return_clipped=True)
-            for name, mesh, color in (("cut-pos", pos, self._cut_colors[0]), ("cut-neg", neg, self._cut_colors[1])):
-                if mesh.n_points:
-                    p.add_mesh(mesh, color=color, name=name, smooth_shading=True, split_sharp_edges=True,
-                               specular=0.25, pickable=False, render=False, reset_camera=False)
-        else:
-            p.add_mesh(self._cut_polydata, color=self._cut_colors[0], name="cut-whole", smooth_shading=True,
-                       split_sharp_edges=True, pickable=False, render=False, reset_camera=False)
-        p.render()
+        side = (self._cut_points - plane.o) @ plane.n if show else np.ones(len(self._cut_points))
+        arr = self._cut_polydata.point_data["lado"]
+        arr[:] = side
+        self._cut_polydata.Modified()
+        self._draw_plane(plane)
+        self.plotter.render()
 
     def exit_cut_mode(self, render: bool = True) -> None:
         if self._plane_widget is not None:
             self.plotter.clear_plane_widgets()
             self._plane_widget = None
-        for name in ("cut-pos", "cut-neg", "cut-whole"):
+        for name in ("cut-preview", "cut-plane", "cut-plane-edge"):
             self.plotter.remove_actor(name, render=False)
         if self._cut_part_id and self._cut_part_id in self._actors:
             self._actors[self._cut_part_id].SetVisibility(True)
         self._cut_part_id = None
         self._cut_polydata = None
+        self._cut_points = None
         if render:
             self.plotter.render()
 
