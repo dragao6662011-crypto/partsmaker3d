@@ -1,0 +1,114 @@
+"""Gera modelos de teste reais (geometria verdadeira, não simulada).
+
+Uso:  python tools/make_test_models.py [pasta_destino]
+
+Cria:
+  boneco_teste.glb          personagem estilizado tipo Funko, malha única fechada,
+                            Y para cima e sem unidade (≈2 de altura), como sai do Hunyuan3D
+  boneco_com_defeitos.stl   o mesmo boneco em mm com buracos, faces invertidas e duplicadas
+  pecas_separadas.obj       boneco com acessório e base como componentes desconectados
+"""
+from __future__ import annotations
+
+import os
+import sys
+
+import numpy as np
+import trimesh
+
+try:
+    import manifold3d as mf
+except ImportError:  # pragma: no cover
+    mf = None
+
+
+def _to_manifold(mesh: trimesh.Trimesh):
+    return mf.Manifold(mf.Mesh(vert_properties=np.asarray(mesh.vertices, np.float32),
+                               tri_verts=np.asarray(mesh.faces, np.uint32)))
+
+
+def _from_manifold(m) -> trimesh.Trimesh:
+    out = m.to_mesh()
+    return trimesh.Trimesh(vertices=out.vert_properties[:, :3], faces=out.tri_verts, process=True)
+
+
+def _ellipsoid(radii, center, subdiv=4):
+    s = trimesh.creation.icosphere(subdivisions=subdiv, radius=1.0)
+    s.apply_scale(radii)
+    s.apply_translation(center)
+    return s
+
+
+def _capsule(radius, height, center, axis=(0, 0, 1), sections=48):
+    c = trimesh.creation.capsule(height=height, radius=radius, count=[sections, sections])
+    axis = np.asarray(axis, float) / np.linalg.norm(axis)
+    c.apply_transform(trimesh.geometry.align_vectors([0, 0, 1], axis))
+    c.apply_translation(center)
+    return c
+
+
+def funko_character(height_mm: float = 100.0) -> trimesh.Trimesh:
+    """Boneco estilizado: cabeça grande, pescoço, tronco, braços e pernas, Z para cima, em mm."""
+    if mf is None:
+        raise RuntimeError("manifold3d é necessário para gerar o boneco de teste")
+    parts = [
+        _ellipsoid((22, 20, 21), (0, 0, 72)),          # cabeça
+        _capsule(7, 8, (0, 0, 49)),                     # pescoço
+        _ellipsoid((15, 11, 18), (0, 0, 34)),          # tronco
+        _capsule(4.5, 18, (-19, 0, 36), axis=(-0.6, 0, -1)),  # braço esquerdo
+        _capsule(4.5, 18, (19, 0, 36), axis=(0.6, 0, -1)),    # braço direito
+        _capsule(6, 14, (-7, 0, 12)),                   # perna esquerda
+        _capsule(6, 14, (7, 0, 12)),                    # perna direita
+        _ellipsoid((3.5, 2.5, 4), (-8, -19, 74)),      # olho (relevo)
+        _ellipsoid((3.5, 2.5, 4), (8, -19, 74)),
+    ]
+    acc = _to_manifold(parts[0])
+    for p in parts[1:]:
+        acc = acc + _to_manifold(p)
+    mesh = _from_manifold(acc)
+    mesh.apply_translation([0, 0, -mesh.bounds[0][2]])
+    mesh.apply_scale(height_mm / mesh.extents[2])
+    return mesh
+
+
+def damaged(mesh: trimesh.Trimesh, seed: int = 3) -> trimesh.Trimesh:
+    rng = np.random.default_rng(seed)
+    faces = mesh.faces.copy()
+    # buracos: remove algumas faces isoladas espalhadas
+    holes = rng.choice(len(faces), size=6, replace=False)
+    keep = np.ones(len(faces), bool)
+    keep[holes] = False
+    faces = faces[keep]
+    # faces invertidas
+    flip = rng.choice(len(faces), size=40, replace=False)
+    faces[flip] = faces[flip][:, ::-1]
+    # faces duplicadas
+    faces = np.vstack([faces, faces[:12]])
+    return trimesh.Trimesh(mesh.vertices.copy(), faces, process=False)
+
+
+def main(dest: str) -> None:
+    os.makedirs(dest, exist_ok=True)
+    boneco = funko_character(100.0)
+
+    # GLB como o Hunyuan3D exporta: Y para cima, ~2 unidades de altura, sem unidade
+    hy = boneco.copy()
+    hy.apply_scale(2.0 / 100.0)
+    hy.apply_transform(trimesh.transformations.rotation_matrix(-np.pi / 2, [1, 0, 0]))
+    scene = trimesh.Scene()
+    scene.add_geometry(hy, node_name="boneco", geom_name="boneco")
+    scene.export(os.path.join(dest, "boneco_teste.glb"))
+
+    damaged(boneco).export(os.path.join(dest, "boneco_com_defeitos.stl"))
+
+    sword = trimesh.creation.box((3, 3, 45))
+    sword.apply_translation([32, -6, 30])
+    base = trimesh.creation.cylinder(radius=30, height=4, sections=96)
+    base.apply_translation([0, 0, -2.5])
+    combined = trimesh.util.concatenate([boneco, sword, base])
+    combined.export(os.path.join(dest, "pecas_separadas.obj"))
+    print("Modelos gerados em", os.path.abspath(dest))
+
+
+if __name__ == "__main__":
+    main(sys.argv[1] if len(sys.argv) > 1 else os.path.join(os.path.dirname(__file__), "..", "assets", "samples"))

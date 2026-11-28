@@ -1,0 +1,772 @@
+"""Janela principal do PartsMaker 3D."""
+from __future__ import annotations
+
+import logging
+import os
+
+from PySide6.QtCore import QSettings, Qt, QTimer, QUrl
+from PySide6.QtGui import QAction, QDesktopServices, QKeySequence
+from PySide6.QtWidgets import (
+    QApplication, QColorDialog, QComboBox, QDockWidget, QFileDialog, QInputDialog, QLabel,
+    QMainWindow, QMessageBox, QProgressBar, QToolBar,
+)
+
+from .. import APP_NAME
+from ..core.mesh_export import check_for_export, export_project_folder
+from ..core.mesh_import import FILE_FILTER, ImportError_, load_model
+from ..core.mesh_repair import RepairOptions
+from ..core.mesh_validation import analyze_mesh, analyze_parts
+from ..core.part import Part
+from ..core.units import Unit, format_dims_compact as format_dims
+from ..project import operations as ops
+from ..project.document import Document
+from ..project.project_manager import PROJECT_EXT, PROJECT_FILTER, ProjectError, open_project, save_project
+from . import theme
+from .dialogs import (
+    AboutDialog, ExportDialog, ImportAssistantDialog, RepairResultDialog, SizeDialog,
+)
+from .panels import HistoryPanel, PartsPanel, ReportPanel, RightPanel, ToolsPanel
+from .viewport import Viewport
+from .workers import run_task
+
+log = logging.getLogger(__name__)
+
+MODEL_EXTS = (".stl", ".obj", ".glb", ".gltf", ".ply", ".3mf")
+
+
+def load_and_analyze(path: str):
+    result = load_model(path)
+    reports = [analyze_mesh(m.mesh, m.name) for m in result.meshes]
+    return result, reports
+
+
+class MainWindow(QMainWindow):
+    def __init__(self):
+        super().__init__()
+        self.settings = QSettings("PartsMaker3D", "PartsMaker3D")
+        self.doc = Document()
+        self.selected: list[str] = []
+        self._report_cache: dict[str, tuple[int, object]] = {}
+        self._busy = False
+        self._pending_reports = False
+        self._closed = False
+        self.resize(1440, 880)
+        self.setWindowIcon(theme.icon("app"))
+        self.setAcceptDrops(True)
+
+        self.viewport = Viewport(self)
+        self.setCentralWidget(self.viewport)
+        self.viewport.part_clicked.connect(self._on_viewport_click)
+
+        self._create_actions()
+        self._create_toolbars()
+        self._create_menus()
+        self._create_docks()
+        self._create_statusbar()
+        self.display_unit = Unit.parse(self.settings.value("display_unit", "mm"))
+        self.unit_combo.setCurrentIndex(list(Unit).index(self.display_unit))
+        self.refresh(reset_camera=True)
+
+    # ================================================================ ações
+    def _act(self, name, text, icon=None, shortcut=None, tip=None, slot=None, enabled=True, checkable=False):
+        a = QAction(theme.icon(icon) if icon else theme.icon(""), text, self)
+        a.setObjectName(name)
+        if shortcut:
+            a.setShortcut(QKeySequence(shortcut))
+        tip_text = tip or text
+        if shortcut:
+            tip_text += f"  ({QKeySequence(shortcut).toString(QKeySequence.NativeText)})"
+        a.setToolTip(tip_text)
+        a.setStatusTip(tip or text)
+        a.setCheckable(checkable)
+        if slot:
+            a.triggered.connect(slot)
+        a.setEnabled(enabled)
+        self.addAction(a)
+        return a
+
+    def _create_actions(self):
+        A = self._act
+        self.a_new = A("new", "Novo projeto", "new", "Ctrl+N", "Começar um projeto vazio", self.new_project)
+        self.a_open = A("open", "Abrir", "open", "Ctrl+O",
+                        "Abrir um modelo 3D (STL, OBJ, GLB…) ou um projeto .pm3d", self.open_dialog)
+        self.a_save = A("save", "Salvar projeto", "save", "Ctrl+S", "Salvar o projeto (.pm3d)", self.save)
+        self.a_save_as = A("save_as", "Salvar como…", "save", "Ctrl+Shift+S", "Salvar o projeto com outro nome",
+                           self.save_as)
+        self.a_undo = A("undo", "Desfazer", "undo", "Ctrl+Z", "Desfazer a última operação", self.undo)
+        self.a_redo = A("redo", "Refazer", "redo", "Ctrl+Y", "Refazer a operação desfeita", self.redo)
+        self.a_redo.setShortcuts([QKeySequence("Ctrl+Y"), QKeySequence("Ctrl+Shift+Z")])
+        self.a_import = A("import", "Importar", "import", "Ctrl+I",
+                          "Adicionar outro modelo a este projeto", self.import_dialog)
+        self.a_export = A("export", "Exportar", "export", "Ctrl+E",
+                          "Exportar as peças em STL/3MF/OBJ prontas para o fatiador", self.export_dialog)
+        self.a_quit = A("quit", "Sair", None, "Ctrl+Q", "Fechar o programa", self.close)
+
+        self.a_select = A("select", "Seleção", "select", None,
+                          "Clique numa peça no visualizador ou na lista para selecioná-la", checkable=True)
+        self.a_select.setChecked(True)
+        self.a_select.triggered.connect(lambda: self.a_select.setChecked(True))
+        self.a_analyze = A("analyze", "Analisar malha", "analyze", "Ctrl+M",
+                           "Verificar buracos, normais e outros problemas de impressão", self.analyze)
+        self.a_repair = A("repair", "Corrigir malha", "repair", "Ctrl+R",
+                          "Corrigir automaticamente as peças selecionadas (ou todas)", self.repair)
+        self.a_split = A("split", "Separar componentes", "components", None,
+                         "Separar partes que não estão ligadas entre si em peças independentes",
+                         self.split_components)
+        self.a_upright = A("upright", "Deixar em pé (Y→Z)", "upright", None,
+                           "Girar 90° para converter Y para cima (GLB) em Z para cima (fatiador)",
+                           lambda: self._rotate("x", 90))
+        self.a_rot_x = A("rot_x", "Girar 90° em X", "rotate", None, "Girar a seleção 90° no eixo X",
+                         lambda: self._rotate("x", 90))
+        self.a_rot_y = A("rot_y", "Girar 90° em Y", "rotate", None, "Girar a seleção 90° no eixo Y",
+                         lambda: self._rotate("y", 90))
+        self.a_rot_z = A("rot_z", "Girar 90° em Z", "rotate", None, "Girar a seleção 90° no eixo Z",
+                         lambda: self._rotate("z", 90))
+        self.a_floor = A("floor", "Apoiar na mesa", "floor", None,
+                         "Centralizar o modelo e apoiá-lo em Z = 0", self.place_on_floor)
+        self.a_size = A("size", "Definir tamanho", "scale", None,
+                        "Mudar a altura ou a unidade mantendo a proporção", self.set_size)
+        self.a_restore = A("restore", "Restaurar original", "restore", None,
+                           "Voltar ao modelo exatamente como foi importado (pode desfazer)",
+                           self.restore_original)
+        self.a_rename = A("rename", "Renomear peça", None, "F2", "Renomear a peça selecionada",
+                          lambda: self.parts_panel.edit_selected())
+        self.a_color = A("color", "Cor da peça…", None, None, "Mudar a cor de visualização", self.change_color)
+        self.a_hide = A("hide", "Mostrar/ocultar", "eye", "H", "Mostrar ou ocultar as peças selecionadas",
+                        self.toggle_hide)
+        self.a_show_all = A("show_all", "Mostrar todas", "eye", "Alt+H", "Mostrar todas as peças",
+                            self.show_all)
+        self.a_delete = A("delete", "Excluir peça", "trash", "Del", "Excluir as peças selecionadas",
+                          self.delete_selected)
+
+        # Ferramentas de etapas futuras: visíveis, desativadas, com a etapa no tooltip.
+        def future(name, text, icon, stage):
+            a = A(name, text, icon, None, f"{text}: disponível na {stage} do desenvolvimento.", enabled=False)
+            a.setProperty("future", True)
+            return a
+        self.a_cut_plane = future("cut_plane", "Corte por plano", "cut", "Etapa 2")
+        self.a_cut_select = future("cut_select", "Corte por seleção", "brush", "Etapa 2")
+        self.a_connectors = future("connectors", "Criar encaixes", "connector", "Etapa 3")
+        self.a_funko = future("funko", "Modo Funko", "funko", "Etapa 4")
+
+        self.a_front = A("v_front", "Frente", "view-front", "1", "Vista frontal", lambda: self.viewport.view("front"))
+        self.a_side = A("v_side", "Lateral", "view-side", "3", "Vista lateral", lambda: self.viewport.view("side"))
+        self.a_top = A("v_top", "Topo", "view-top", "7", "Vista superior", lambda: self.viewport.view("top"))
+        self.a_iso = A("v_iso", "Isométrica", "view-iso", "0", "Vista isométrica", lambda: self.viewport.view("iso"))
+        self.a_frame = A("v_frame", "Enquadrar", "frame", "F", "Enquadrar o modelo", self.viewport.frame)
+        self.a_edges = A("v_edges", "Arestas", "edges", "W", "Mostrar a malha (arestas)",
+                         self.viewport.set_show_edges, checkable=True)
+        self.a_grid = A("v_grid", "Mesa", "grid", "G", "Mostrar a grade da mesa de impressão",
+                        self.viewport.set_show_grid, checkable=True)
+        self.a_grid.setChecked(True)
+        self.a_rulers = A("v_rulers", "Medidas", "ruler", "R", "Mostrar réguas com as medidas em mm",
+                          self.viewport.set_show_rulers, checkable=True)
+        self.a_about = A("about", "Sobre", None, None, "Sobre o PartsMaker 3D", lambda: AboutDialog(self).exec())
+        self.a_logs = A("logs", "Abrir pasta de logs", None, None, "Abrir a pasta com os registros de erros",
+                        self.open_logs)
+
+        self.doc_actions = [self.a_analyze, self.a_repair, self.a_split, self.a_upright, self.a_rot_x,
+                            self.a_rot_y, self.a_rot_z, self.a_floor, self.a_size, self.a_export,
+                            self.a_hide, self.a_show_all]
+        self.sel_actions = [self.a_rename, self.a_color, self.a_delete]
+
+    def _create_toolbars(self):
+        tb = QToolBar("Principal", self)
+        tb.setObjectName("tb_main")
+        tb.setMovable(False)
+        tb.setToolButtonStyle(Qt.ToolButtonTextUnderIcon)
+        for a in (self.a_new, self.a_open, self.a_save, None, self.a_undo, self.a_redo, None,
+                  self.a_import, self.a_export):
+            tb.addSeparator() if a is None else tb.addAction(a)
+        self.addToolBar(Qt.TopToolBarArea, tb)
+        vt = QToolBar("Visualização", self)
+        vt.setObjectName("tb_view")
+        vt.setMovable(False)
+        vt.setToolButtonStyle(Qt.ToolButtonTextUnderIcon)
+        for a in (self.a_front, self.a_side, self.a_top, self.a_iso, self.a_frame, None,
+                  self.a_edges, self.a_grid, self.a_rulers):
+            vt.addSeparator() if a is None else vt.addAction(a)
+        self.addToolBar(Qt.TopToolBarArea, vt)
+
+    def _create_menus(self):
+        mb = self.menuBar()
+        m = mb.addMenu("&Arquivo")
+        for a in (self.a_new, self.a_open, self.a_import, None, self.a_save, self.a_save_as, None,
+                  self.a_export, None, self.a_quit):
+            m.addSeparator() if a is None else m.addAction(a)
+        m = mb.addMenu("&Editar")
+        for a in (self.a_undo, self.a_redo, None, self.a_rename, self.a_color, self.a_hide,
+                  self.a_show_all, self.a_delete):
+            m.addSeparator() if a is None else m.addAction(a)
+        m = mb.addMenu("&Ferramentas")
+        for a in (self.a_analyze, self.a_repair, self.a_split, None, self.a_upright, self.a_rot_x,
+                  self.a_rot_y, self.a_rot_z, self.a_floor, self.a_size, self.a_restore, None,
+                  self.a_cut_plane, self.a_cut_select, self.a_connectors, self.a_funko):
+            m.addSeparator() if a is None else m.addAction(a)
+        m = mb.addMenu("&Visualizar")
+        for a in (self.a_front, self.a_side, self.a_top, self.a_iso, self.a_frame, None,
+                  self.a_edges, self.a_grid, self.a_rulers):
+            m.addSeparator() if a is None else m.addAction(a)
+        m = mb.addMenu("Aj&uda")
+        m.addAction(self.a_logs)
+        m.addAction(self.a_about)
+
+    def _create_docks(self):
+        groups = [
+            ("Seleção", [self.a_select]),
+            ("Malha", [self.a_analyze, self.a_repair, self.a_split]),
+            ("Posição e tamanho", [self.a_upright, self.a_rot_z, self.a_floor, self.a_size, self.a_restore]),
+            ("Separação (em breve)", [self.a_cut_plane, self.a_cut_select]),
+            ("Encaixes (em breve)", [self.a_connectors, self.a_funko]),
+        ]
+        self.tools_panel = ToolsPanel(groups)
+        left = QDockWidget("Ferramentas", self)
+        left.setObjectName("dock_tools")
+        left.setWidget(self.tools_panel)
+        left.setFeatures(QDockWidget.DockWidgetMovable)
+        left.setMinimumWidth(210)
+        self.addDockWidget(Qt.LeftDockWidgetArea, left)
+
+        self.parts_panel = PartsPanel()
+        self.parts_panel.selection_changed.connect(self._on_list_selection)
+        self.parts_panel.visibility_toggled.connect(self._on_visibility)
+        self.parts_panel.renamed.connect(self._on_rename)
+        self.report_panel = ReportPanel(self.a_analyze, self.a_repair)
+        self.history_panel = HistoryPanel()
+        self.right = RightPanel(self.parts_panel, self.report_panel, self.history_panel)
+        right = QDockWidget("Projeto", self)
+        right.setObjectName("dock_project")
+        right.setWidget(self.right)
+        right.setFeatures(QDockWidget.DockWidgetMovable)
+        right.setMinimumWidth(360)
+        self.addDockWidget(Qt.RightDockWidgetArea, right)
+
+    def _create_statusbar(self):
+        sb = self.statusBar()
+        self.lbl_parts = QLabel()
+        self.lbl_dims = QLabel()
+        self.lbl_state = QLabel()
+        self.lbl_alerts = QLabel()
+        self.unit_combo = QComboBox()
+        for u in Unit:
+            self.unit_combo.addItem(u.value, u)
+        self.unit_combo.setToolTip("Unidade de exibição das medidas (as peças são sempre exportadas em mm)")
+        self.unit_combo.currentIndexChanged.connect(self._on_unit_changed)
+        self.progress = QProgressBar()
+        self.progress.setMaximumWidth(160)
+        self.progress.setRange(0, 0)
+        self.progress.setVisible(False)
+        # widgets permanentes: continuam visíveis enquanto mensagens temporárias aparecem à esquerda
+        for w in (self.progress, self.lbl_parts, self.lbl_dims, QLabel("Unidade:"), self.unit_combo,
+                  self.lbl_state, self.lbl_alerts):
+            sb.addPermanentWidget(w)
+
+    # ============================================================ atualização
+    def refresh(self, reset_camera: bool = False):
+        parts = self.doc.parts
+        ids = {p.id for p in parts}
+        self.selected = [s for s in self.selected if s in ids]
+        self.viewport.set_parts(parts, self.selected, reset_camera=reset_camera)
+        self.parts_panel.set_parts(parts, self.selected, self.display_unit)
+        self.history_panel.set_history(self.doc.history.labels())
+        self._update_actions()
+        self._update_title()
+        self._update_status_static()
+        self._update_empty_hint()
+        self._request_reports()
+
+    def _update_empty_hint(self):
+        p = self.viewport.plotter
+        p.remove_actor("empty-hint", render=False)
+        if not self.doc.parts:
+            p.add_text("Arraste um modelo 3D para cá\nou clique em Abrir (Ctrl+O)", position="upper_edge",
+                       font_size=14, color="#9aa3b2", name="empty-hint")
+        p.render()
+
+    def _update_title(self):
+        name = self.doc.name or "Sem título"
+        self.setWindowTitle(f"{'● ' if self.doc.dirty else ''}{name} - {APP_NAME}")
+
+    def _update_actions(self):
+        has = bool(self.doc.parts)
+        busy = self._busy
+        for a in self.doc_actions:
+            a.setEnabled(has and not busy)
+        for a in self.sel_actions:
+            a.setEnabled(bool(self.selected) and not busy)
+        self.a_restore.setEnabled(bool(self.doc.original_parts) and not busy)
+        h = self.doc.history
+        self.a_undo.setEnabled(h.can_undo() and not busy)
+        self.a_redo.setEnabled(h.can_redo() and not busy)
+        self.a_undo.setText(f"Desfazer: {h.undo_label()}" if h.can_undo() else "Desfazer")
+        self.a_redo.setText(f"Refazer: {h.redo_label()}" if h.can_redo() else "Refazer")
+        self.a_undo.setIconText("Desfazer")
+        self.a_redo.setIconText("Refazer")
+        self.a_undo.setToolTip(self.a_undo.text() + " (Ctrl+Z)")
+        self.a_redo.setToolTip(self.a_redo.text() + " (Ctrl+Y)")
+        for a in (self.a_new, self.a_open, self.a_import, self.a_save, self.a_save_as):
+            a.setEnabled(not busy)
+        self.a_save.setEnabled(not busy and has)
+        self.a_save_as.setEnabled(not busy and has)
+
+    def _update_status_static(self):
+        parts = self.doc.parts
+        visible = sum(1 for p in parts if p.visible)
+        self.lbl_parts.setText(f"Peças: {len(parts)}" + (f" ({visible} visíveis)" if visible != len(parts) else ""))
+        self.lbl_dims.setText("Dimensões: " + (format_dims(self.doc.state.extents(), self.display_unit)
+                                               if parts else "—"))
+
+    def _target_parts(self) -> list[Part]:
+        """Peças selecionadas, ou todas se nada estiver selecionado."""
+        sel = [p for p in self.doc.parts if p.id in self.selected]
+        return sel or list(self.doc.parts)
+
+    # --------------------------------------------------- relatórios de malha
+    def _request_reports(self):
+        parts = list(self.doc.parts)
+        missing = [p for p in parts if self._report_cache.get(p.id, (None,))[0] != id(p.mesh)]
+        if not missing:
+            self._show_reports()
+            return
+        if self._pending_reports:
+            return
+        self._pending_reports = True
+        self.lbl_state.setText("Malha: analisando…")
+
+        def work(items):
+            return [(p.id, id(p.mesh), analyze_mesh(p.mesh, p.name)) for p in items]
+
+        def done(results):
+            self._pending_reports = False
+            if self._closed:
+                return
+            for pid, mid, rep in results:
+                self._report_cache[pid] = (mid, rep)
+            self._request_reports()
+
+        run_task(work, missing, on_done=done, on_error=lambda *_: setattr(self, "_pending_reports", False))
+
+    def report_for(self, part):
+        entry = self._report_cache.get(part.id)
+        if entry and entry[0] == id(part.mesh):
+            rep = entry[1]
+            rep.name = part.name
+            return rep
+        return None
+
+    def _show_reports(self):
+        parts = list(self.doc.parts)
+        reports = [self.report_for(p) for p in parts]
+        reports = [r for r in reports if r is not None]
+        shown = [self.report_for(p) for p in self._target_parts()]
+        self.report_panel.set_reports([r for r in shown if r is not None])
+        sel = self.doc.state.part(self.selected[0]) if len(self.selected) == 1 else None
+        if sel is None and len(parts) == 1:
+            sel = parts[0]
+        self.parts_panel.show_properties(sel, self.report_for(sel) if sel else None, self.display_unit)
+        if not parts:
+            self.lbl_state.setText("Malha: —")
+            self.lbl_alerts.setText("")
+            return
+        bad = [r for r in reports if not r.printable]
+        warn = sum(r.problem_count for r in reports)
+        if bad:
+            self.lbl_state.setText(f"<span style='color:{theme.ERR}'>● Malha: {len(bad)} peça(s) precisam de correção</span>")
+        else:
+            self.lbl_state.setText(f"<span style='color:{theme.OK}'>● Malha: pronta para impressão</span>")
+        self.lbl_alerts.setText(f"Alertas: {warn}" if warn else "")
+
+    # ================================================================ ocupado
+    def set_busy(self, message: str | None):
+        self._busy = message is not None
+        self.progress.setVisible(self._busy)
+        if message:
+            self.statusBar().showMessage(message)
+            QApplication.setOverrideCursor(Qt.BusyCursor)
+        else:
+            self.statusBar().clearMessage()
+            QApplication.restoreOverrideCursor()
+        self._update_actions()
+
+    def _error(self, title: str, message: str, detail: str | None = None):
+        self.set_busy(None) if self._busy else None
+        box = QMessageBox(QMessageBox.Warning, title, message, QMessageBox.Ok, self)
+        if detail:
+            box.setDetailedText(detail)
+        box.exec()
+
+    # ======================================================== arquivo/projeto
+    def confirm_discard(self) -> bool:
+        if not self.doc.dirty or not self.doc.parts:
+            return True
+        r = QMessageBox.question(
+            self, "Alterações não salvas",
+            f"O projeto “{self.doc.name}” tem alterações não salvas. Deseja salvar antes?",
+            QMessageBox.Save | QMessageBox.Discard | QMessageBox.Cancel, QMessageBox.Save)
+        if r == QMessageBox.Save:
+            return self.save()
+        return r == QMessageBox.Discard
+
+    def new_project(self):
+        if not self.confirm_discard():
+            return
+        self.doc = Document()
+        self.selected = []
+        self._report_cache.clear()
+        self.refresh(reset_camera=True)
+
+    def _last_dir(self) -> str:
+        return self.settings.value("last_dir", os.path.expanduser("~"))
+
+    def open_dialog(self):
+        path, _ = QFileDialog.getOpenFileName(
+            self, "Abrir modelo ou projeto", self._last_dir(),
+            f"Modelos e projetos (*.stl *.obj *.glb *.gltf *.ply *.3mf *{PROJECT_EXT});;{PROJECT_FILTER};;{FILE_FILTER}")
+        if path:
+            self.open_path(path)
+
+    def import_dialog(self):
+        path, _ = QFileDialog.getOpenFileName(self, "Importar modelo", self._last_dir(), FILE_FILTER)
+        if path:
+            self.open_model(path, new_project=not self.doc.parts)
+
+    def open_path(self, path: str):
+        self.settings.setValue("last_dir", os.path.dirname(path))
+        if path.lower().endswith(PROJECT_EXT):
+            self.open_project_file(path)
+        else:
+            if not self.confirm_discard():
+                return
+            self.open_model(path, new_project=True)
+
+    def open_project_file(self, path: str):
+        if not self.confirm_discard():
+            return
+        try:
+            doc = open_project(path)
+        except ProjectError as exc:
+            self._error("Erro ao abrir projeto", str(exc))
+            return
+        self.doc = doc
+        self.selected = []
+        self._report_cache.clear()
+        self.display_unit = doc.display_unit
+        self.unit_combo.setCurrentIndex(list(Unit).index(doc.display_unit))
+        self.refresh(reset_camera=True)
+        self.statusBar().showMessage(f"Projeto aberto: {os.path.basename(path)}", 5000)
+
+    def open_model(self, path: str, new_project: bool = True):
+        self.settings.setValue("last_dir", os.path.dirname(path))
+        self.set_busy(f"Lendo {os.path.basename(path)}…")
+        run_task(load_and_analyze, path,
+                 on_done=lambda res: self._after_load(res, new_project),
+                 on_error=lambda msg, tb: self._error("Não foi possível importar", msg, tb))
+
+    def ask_import_options(self, result, reports):
+        """Mostra o assistente. Retorna ImportOptions ou None (cancelado)."""
+        dlg = ImportAssistantDialog(result, reports, self)
+        return dlg.options() if dlg.exec() else None
+
+    def _after_load(self, payload, new_project: bool):
+        if self._closed:
+            return
+        result, reports = payload
+        self.set_busy(None)
+        options = self.ask_import_options(result, reports)
+        if options is None:
+            return
+        offset = 0 if new_project else len(self.doc.parts)
+        self.set_busy("Preparando o modelo" + (" e corrigindo a malha…" if options.repair else "…"))
+        run_task(ops.prepare_import, result, options, offset,
+                 on_done=lambda outcome: self._finish_import(result, options, outcome, new_project),
+                 on_error=lambda msg, tb: self._error("Falha ao preparar o modelo", msg, tb))
+
+    def _finish_import(self, result, options, outcome, new_project: bool):
+        if self._closed:
+            return
+        self.set_busy(None)
+        if new_project:
+            self.doc = Document()
+            self._report_cache.clear()
+            self.selected = []
+        ops.apply_import(self.doc, result, options, outcome)
+        for p, rr in zip(outcome.parts, outcome.repairs):
+            self._report_cache[p.id] = (id(p.mesh), rr.after)
+        self.refresh(reset_camera=True)
+        self.statusBar().showMessage(f"{os.path.basename(result.path)} importado", 5000)
+        if any(r.changed for r in outcome.repairs):
+            self.show_repair_results(outcome.repairs)
+
+    def show_repair_results(self, results):
+        RepairResultDialog(results, self).exec()
+
+    def save(self) -> bool:
+        if not self.doc.path:
+            return self.save_as()
+        return self._save_to(self.doc.path)
+
+    def save_as(self) -> bool:
+        start = self.doc.path or os.path.join(self._last_dir(), (self.doc.name or "projeto") + PROJECT_EXT)
+        path, _ = QFileDialog.getSaveFileName(self, "Salvar projeto", start, PROJECT_FILTER)
+        if not path:
+            return False
+        return self._save_to(path)
+
+    def _save_to(self, path: str) -> bool:
+        self.doc.display_unit = self.display_unit
+        try:
+            QApplication.setOverrideCursor(Qt.WaitCursor)
+            save_project(self.doc, path)
+        except OSError as exc:
+            self._error("Erro ao salvar", f"Não foi possível salvar o projeto: {exc}")
+            return False
+        finally:
+            QApplication.restoreOverrideCursor()
+        self._update_title()
+        self.statusBar().showMessage(f"Projeto salvo: {path}", 5000)
+        return True
+
+    # ============================================================ exportação
+    def export_dialog(self):
+        if not self.doc.parts:
+            return
+        checks = check_for_export(self.doc.parts)
+        default_dir = self.settings.value("export_dir", os.path.join(os.path.expanduser("~"), "Documents"))
+        dlg = ExportDialog(self.doc.name or "Projeto", bool(self.selected), checks, default_dir, self)
+        if not dlg.exec():
+            return
+        self.export_with(dlg.folder.text(), dlg.name.text() or "Projeto", dlg.fmt.currentData(),
+                         dlg.mode.currentData(), dlg.only_visible.isChecked(),
+                         bool(dlg.fix and dlg.fix.isChecked()))
+
+    def export_with(self, folder, name, fmt, mode, only_visible=True, fix=True, show_result=True):
+        if fix:
+            bad_ids = {c.part_id for c in check_for_export(self.doc.parts) if not c.ok}
+            bad = [p for p in self.doc.parts if p.id in bad_ids]
+            if bad:
+                repairs = ops.compute_repairs(bad, RepairOptions())
+                ops.apply_repairs(self.doc, bad, repairs)
+                self.refresh()
+        parts = list(self.doc.parts)
+        if mode == "selected":
+            parts = [p for p in parts if p.id in self.selected]
+        if only_visible:
+            parts = [p for p in parts if p.visible]
+        if not parts:
+            self._error("Nada para exportar", "Nenhuma peça visível para exportar.")
+            return None
+        if mode == "single":
+            import trimesh
+            parts = [Part(name=f"{name}_completo", mesh=trimesh.util.concatenate([p.mesh for p in parts]))]
+        try:
+            QApplication.setOverrideCursor(Qt.WaitCursor)
+            info = export_project_folder(self.doc, parts, folder, name, fmt)
+        except (OSError, ValueError) as exc:
+            self._error("Erro ao exportar", str(exc))
+            return None
+        finally:
+            QApplication.restoreOverrideCursor()
+        self.settings.setValue("export_dir", folder)
+        after = check_for_export(parts)
+        still_bad = [c for c in after if not c.ok]
+        if show_result:
+            box = QMessageBox(self)
+            box.setWindowTitle("Exportação concluída")
+            box.setIcon(QMessageBox.Information if not still_bad else QMessageBox.Warning)
+            text = f"{len(info['pieces'])} arquivo(s) exportado(s) em milímetros para:\n{info['root']}"
+            if still_bad:
+                text += "\n\nAtenção: " + " ".join(c.message() for c in still_bad)
+            box.setText(text)
+            open_btn = box.addButton("Abrir pasta", QMessageBox.ActionRole)
+            box.addButton(QMessageBox.Ok)
+            box.exec()
+            if box.clickedButton() is open_btn:
+                QDesktopServices.openUrl(QUrl.fromLocalFile(info["root"]))
+        return info
+
+    # ============================================================ operações
+    def undo(self):
+        if self.doc.undo():
+            self.refresh()
+
+    def redo(self):
+        if self.doc.redo():
+            self.refresh()
+
+    def analyze(self):
+        self.right.setCurrentWidget(self.report_panel)
+        self._report_cache.clear()
+        self._request_reports()
+
+    def repair(self):
+        targets = self._target_parts()
+        if not targets:
+            return
+        self.set_busy("Corrigindo malha…")
+        run_task(ops.compute_repairs, targets, RepairOptions(),
+                 on_done=lambda results: self._finish_repair(targets, results),
+                 on_error=lambda m, tb: self._error("Falha na correção", m, tb))
+
+    def _finish_repair(self, targets, results):
+        if self._closed:
+            return
+        self.set_busy(None)
+        ops.apply_repairs(self.doc, targets, results)
+        for p in self.doc.parts:
+            for t, rr in zip(targets, results):
+                if p.id == t.id:
+                    self._report_cache[p.id] = (id(p.mesh), rr.after)
+        self.refresh()
+        self.show_repair_results(results)
+
+    def split_components(self):
+        targets = self._target_parts()
+        total_new = 0
+        for p in targets:
+            n = ops.split_part_components(self.doc, p.id)
+            total_new += n if n > 1 else 0
+        if total_new == 0:
+            QMessageBox.information(
+                self, "Separar componentes",
+                "Não há componentes desconectados: cada peça já é uma malha única e contínua.\n\n"
+                "Para separar regiões ligadas (como cabeça e corpo) será usado o corte por plano (Etapa 2).")
+            return
+        self.refresh()
+        self.statusBar().showMessage(f"{total_new} componentes separados em peças", 5000)
+
+    def _rotate(self, axis, deg):
+        targets = self._target_parts()
+        ops.rotate(self.doc, [p.id for p in targets], axis, deg)
+        self.refresh()
+        self.viewport.frame()
+
+    def place_on_floor(self):
+        ops.place_on_floor(self.doc)
+        self.refresh()
+        self.viewport.frame()
+
+    def set_size(self):
+        targets = self._target_parts()
+        import numpy as np
+        lo = np.min([p.bounds[0] for p in targets], axis=0)
+        hi = np.max([p.bounds[1] for p in targets], axis=0)
+        dlg = SizeDialog(hi - lo, self)
+        if not dlg.exec():
+            return
+        factor = dlg.factor_value()
+        if abs(factor - 1.0) < 1e-12:
+            return
+        ops.scale_uniform(self.doc, [p.id for p in targets], factor, about=lo)
+        self.refresh()
+        self.viewport.frame()
+
+    def restore_original(self):
+        r = QMessageBox.question(self, "Restaurar original",
+                                 "Substituir as peças atuais pelo modelo exatamente como foi importado?\n"
+                                 "Você pode desfazer com Ctrl+Z.")
+        if r == QMessageBox.Yes:
+            ops.restore_original(self.doc)
+            self.selected = []
+            self.refresh(reset_camera=True)
+
+    def change_color(self):
+        part = self.doc.state.part(self.selected[0]) if self.selected else None
+        if part is None:
+            return
+        from PySide6.QtGui import QColor
+        c = QColorDialog.getColor(QColor.fromRgbF(*part.color), self, "Cor da peça")
+        if c.isValid():
+            for pid in self.selected:
+                ops.set_color(self.doc, pid, (c.redF(), c.greenF(), c.blueF()))
+            self.refresh()
+
+    def toggle_hide(self):
+        targets = self._target_parts()
+        make_visible = not all(p.visible for p in targets)
+        for p in targets:
+            ops.set_visible(self.doc, p.id, make_visible)
+        self.refresh()
+
+    def show_all(self):
+        for p in self.doc.parts:
+            ops.set_visible(self.doc, p.id, True)
+        self.refresh()
+
+    def delete_selected(self):
+        if not self.selected:
+            return
+        names = [p.name for p in self.doc.parts if p.id in self.selected]
+        r = QMessageBox.question(self, "Excluir peças", "Excluir " + ", ".join(names) + "?\n(Ctrl+Z desfaz)")
+        if r == QMessageBox.Yes:
+            ops.delete_parts(self.doc, self.selected)
+            self.selected = []
+            self.refresh()
+
+    def open_logs(self):
+        from ..logging_setup import log_dir
+        QDesktopServices.openUrl(QUrl.fromLocalFile(log_dir()))
+
+    # ============================================================== seleção
+    def _on_viewport_click(self, pid):
+        mods = QApplication.keyboardModifiers()
+        if pid is None:
+            if not (mods & (Qt.ControlModifier | Qt.ShiftModifier)):
+                self.selected = []
+        elif mods & (Qt.ControlModifier | Qt.ShiftModifier):
+            self.selected = [s for s in self.selected if s != pid] if pid in self.selected else self.selected + [pid]
+        else:
+            self.selected = [pid]
+        self.parts_panel.select_ids(self.selected)
+        self.viewport.set_selection(self.selected)
+        self._update_actions()
+        self._show_reports()
+
+    def _on_list_selection(self, ids):
+        self.selected = ids
+        self.viewport.set_selection(ids)
+        self._update_actions()
+        self._show_reports()
+
+    def _on_visibility(self, pid, visible):
+        part = self.doc.state.part(pid)
+        if part and part.visible != visible:
+            ops.set_visible(self.doc, pid, visible)
+            QTimer.singleShot(0, self.refresh)
+
+    def _on_rename(self, pid, name):
+        part = self.doc.state.part(pid)
+        if part and name.strip() and part.name != name.strip():
+            ops.rename_part(self.doc, pid, name)
+            QTimer.singleShot(0, self.refresh)
+
+    def _on_unit_changed(self, idx):
+        self.display_unit = Unit.parse(self.unit_combo.itemData(idx))
+        self.settings.setValue("display_unit", self.display_unit.value)
+        self.doc.display_unit = self.display_unit
+        if hasattr(self, "parts_panel"):
+            self.parts_panel.set_parts(self.doc.parts, self.selected, self.display_unit)
+            self._update_status_static()
+            self._show_reports()
+
+    # ======================================================= arrastar/soltar
+    def dragEnterEvent(self, event):
+        urls = event.mimeData().urls()
+        if urls and urls[0].toLocalFile().lower().endswith(MODEL_EXTS + (PROJECT_EXT,)):
+            event.acceptProposedAction()
+
+    def dropEvent(self, event):
+        path = event.mimeData().urls()[0].toLocalFile()
+        if path.lower().endswith(PROJECT_EXT) or not self.doc.parts:
+            self.open_path(path)
+        else:
+            self.open_model(path, new_project=False)
+
+    def closeEvent(self, event):
+        if self.confirm_discard():
+            self._closed = True
+            if self._busy:
+                QApplication.restoreOverrideCursor()
+            self.viewport.close()
+            event.accept()
+        else:
+            event.ignore()
