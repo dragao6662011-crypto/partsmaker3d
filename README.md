@@ -122,6 +122,13 @@ personagem de pé (Funko, boneco, figura).
      atual e, se não der para pintar, explica o motivo em vez de não fazer nada. Para pontas (mão, pé, bico do
      chapéu), marque "Contorno até a ponta", clique no limite e depois do lado que quer pintar. Na
      hora de separar, a peça é cortada exatamente nesse plano, reto e simétrico. Esc cancela.
+   * **Clique IA**: clique numa parte (cabelo, chapéu, braço, sapato, acessório) e a IA a reconhece
+     inteira, inclusive o lado de trás, e pinta com a cor escolhida. Clicar de novo no mesmo lugar troca
+     para uma região maior (ex.: só o cabelo → cabeça com cabelo). A IA é o MobileSAM (aberto, Apache
+     2.0): roda no seu computador, sem internet, e vem dentro do executável (+44 MB). Ao abrir a tela,
+     ela olha o modelo de 11 ângulos em segundo plano (de 10 a 25 s) e ajusta as bordas das partes
+     sugeridas ao que aparece no modelo; Ctrl+Z volta para as bordas anteriores. Cada clique leva de
+     1 a 3 s.
    * **Apagar**: a área volta para a parte vizinha. **Desfazer/Refazer** (Ctrl+Z / Ctrl+Y) por pincelada.
    * **+ Nova cor** cria mais peças (vaso, chapéu, espada…); duplo clique no nome renomeia.
      **Sugerir de novo** descarta a pintura e reconhece outra vez.

@@ -50,6 +50,18 @@ def run(window_test: bool = True) -> int:
             step("exportar STL", lambda: export_mesh(cut.positive, os.path.join(tmp, "a.stl")))
             assert os.path.getsize(os.path.join(tmp, "a.stl")) > 0
 
+        from .segmentation import sam
+        if sam.available():
+            from .segmentation.ai import AiViews
+
+            def ai_click():
+                ai = AiViews(mesh, size=512)
+                sel = ai.select(int(np.argmax(mesh.triangles_center[:, 2])))
+                assert 0 < len(sel) < len(mesh.faces), "IA não reconheceu a parte"
+            step("IA: clique numa parte", ai_click)
+        elif getattr(sys, "frozen", False):
+            raise AssertionError("modelo da IA ausente no executável (assets/models)")
+
         def window():
             from PySide6.QtCore import QTimer
             from PySide6.QtWidgets import QApplication

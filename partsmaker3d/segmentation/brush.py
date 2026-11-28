@@ -29,6 +29,7 @@ TOOLS = {
     "retangulo": "Retângulo",
     "laco": "Laço",
     "contorno": "Contorno",
+    "ia": "Clique IA",
 }
 MAX_UNDO = 30
 

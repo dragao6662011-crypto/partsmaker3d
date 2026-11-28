@@ -31,6 +31,26 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt pyinstaller pytest pytest-qt
 
+      # IA que reconhece as partes: MobileSAM (Apache 2.0), convertido para ONNX uma vez e guardado em cache
+      - name: Modelo da IA (cache)
+        id: sam-cache
+        uses: actions/cache@v4
+        with:
+          path: assets/models
+          key: mobile-sam-f706ad9-onnx-v1
+
+      - name: Converter o modelo da IA
+        if: steps.sam-cache.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          git clone https://github.com/ChaoningZhang/MobileSAM $env:RUNNER_TEMP\MobileSAM
+          git -C $env:RUNNER_TEMP\MobileSAM checkout f706ad9c4eb7f219c00d9050e46328518ffb65d2
+          python -m venv $env:RUNNER_TEMP\samenv
+          & $env:RUNNER_TEMP\samenv\Scripts\python -m pip install --quiet torch --index-url https://download.pytorch.org/whl/cpu
+          & $env:RUNNER_TEMP\samenv\Scripts\python -m pip install --quiet timm onnx onnxruntime
+          & $env:RUNNER_TEMP\samenv\Scripts\python tools\export_sam_onnx.py --repo $env:RUNNER_TEMP\MobileSAM --out assets\models --no-quantize
+          Copy-Item $env:RUNNER_TEMP\MobileSAM\LICENSE assets\models\LICENSE-MobileSAM.txt
+
       - name: Testes (sem a janela)
         run: python -m pytest -q --ignore=tests/test_gui.py
 

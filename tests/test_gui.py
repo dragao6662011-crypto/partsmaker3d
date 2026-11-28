@@ -398,3 +398,26 @@ def test_parts_mode_flow(win, qtbot, models):
     win.close_connectors()
     win.undo()
     assert len(win.doc.parts) == 1
+
+
+@pytest.mark.skipif(not __import__("partsmaker3d.segmentation.sam", fromlist=["x"]).available(),
+                    reason="modelo da IA não instalado (assets/models)")
+def test_parts_ai_click(win, qtbot, models):
+    win.ask_import_options = lambda r, reps: ImportOptions()
+    win.open_model(str(models / "funko_cabelo_base.stl"))
+    wait_idle(qtbot, win)
+    win.start_parts()
+    wait_idle(qtbot, win)
+    qtbot.waitUntil(lambda: getattr(win._painter, "ai", None) is not None, timeout=120000)
+    assert win.seg_panel.tool_buttons["ia"].isVisibleTo(win.seg_panel)
+    win.seg_panel.set_tool("ia")
+    mesh = win._painter.mesh
+    face = int(np.argmax(mesh.triangles_center[:, 2]))  # topo da cabeça
+    win._seg_add_part()
+    new = win.seg_panel.current_part()
+    win._paint_press(face, mesh.triangles_center[face])
+    qtbot.waitUntil(lambda: not win._ai_working, timeout=60000)
+    got = win._painter.seg.labels == new
+    assert got[face] and 0 < got.sum() < 0.7 * len(got)
+    win._seg_history(undo=True)
+    assert (win._painter.seg.labels == new).sum() == 0

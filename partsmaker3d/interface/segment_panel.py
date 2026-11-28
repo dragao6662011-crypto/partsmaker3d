@@ -20,6 +20,8 @@ TOOL_TIPS = {
     "laco": "Desenhe uma forma livre: pinta tudo o que está virado para você dentro dela",
     "contorno": "Passe o mouse: aparece uma linha que dá a volta na parte, seguindo as bordas. Clique num "
                 "limite (ex.: topo da bota) e depois no outro (a sola): tudo entre os dois fica com a cor",
+    "ia": "Clique numa parte (cabelo, chapéu, braço, sapato): a IA reconhece ela inteira, frente e costas, "
+          "e pinta com a cor escolhida. Clique de novo no mesmo lugar para pegar uma região maior",
 }
 
 
@@ -107,6 +109,7 @@ class SegmentPanel(QWidget):
             grid.addWidget(b, i // 2, i % 2)
         lay.addLayout(grid)
         self.tool_buttons["pincel"].setChecked(True)
+        self.tool_buttons["ia"].setVisible(False)  # aparece quando a IA estiver pronta
         self.contour_tip = QCheckBox("Contorno até a ponta (um limite só)")
         self.contour_tip.setToolTip("Para mão, pé, ponta do chapéu: clique no limite e depois do lado que "
                                     "quer pintar; pinta tudo até a ponta")
@@ -238,6 +241,12 @@ class SegmentPanel(QWidget):
             self.parts.addItem(it)
         self._loading = False
         self.parts.setCurrentRow(min(max(cur, 0), len(parts) - 1) if parts else -1)
+
+    def set_ai_ready(self, ready: bool):
+        b = self.tool_buttons["ia"]
+        b.setVisible(ready)
+        if not ready and b.isChecked():
+            self.set_tool("pincel")
 
     def set_contour_msg(self, text: str, warn: bool = False):
         color = theme.WARN if warn else theme.OK

@@ -79,6 +79,21 @@ def _prepare_segmentation(mesh):
     return Painter(pm, propose(pm))  # o Painter (vizinhança das faces) também é montado aqui, fora da tela
 
 
+def _prepare_ai(mesh, seg):
+    """Segundo plano: fotos do modelo + leitura pela IA, e as bordas das partes ajustadas."""
+    from ..segmentation.ai import AiViews
+    ai = AiViews(mesh)
+    return ai, ai.refine(seg)
+
+
+def _ai_available() -> bool:
+    try:
+        from ..segmentation import sam
+        return sam.available()
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def _safe_split(mesh, seg):
     from ..cutting.plane_cut import CutError
     from ..segmentation.label_cut import split_by_labels
@@ -1362,6 +1377,65 @@ class MainWindow(QMainWindow):
         self._view("front")
         self.statusBar().showMessage("Confira as cores. Botão esquerdo pinta, botão direito gira. "
                                      "Enter separa as peças, Esc cancela.")
+        self.seg_panel.set_ai_ready(False)
+        self._ai_working = False
+        if _ai_available():
+            self.statusBar().showMessage("A IA está olhando o modelo de vários ângulos para ajustar as bordas "
+                                         "das partes… você já pode conferir e pintar.", 30000)
+            run_task(_prepare_ai, mesh, seg.copy(),
+                     on_done=lambda res: self._ai_ready(painter, res),
+                     on_error=lambda m, tb: log.warning("IA indisponível: %s\n%s", m, tb))
+
+    def _ai_ready(self, painter, res):
+        if self._closed or self._painter is not painter:
+            return
+        ai, refined = res
+        painter.ai = ai
+        if not painter.undo_stack and refined.labels.shape == painter.seg.labels.shape:
+            # ainda não pintou nada: aplica as bordas da IA (Desfazer volta para as da geometria)
+            if (refined.labels != painter.seg.labels).any():
+                painter.begin_stroke()
+                painter.seg.labels[:] = refined.labels
+                painter.seg.notes = list(refined.notes)
+                self._seg_redraw()
+                self._seg_refresh_parts()
+                self.seg_panel.set_notes(painter.seg.notes)
+        self.seg_panel.set_ai_ready(True)
+        self.statusBar().showMessage("IA pronta: use \"Clique IA\" e clique numa parte para pintá-la inteira.", 10000)
+
+    def _ai_click(self, face):
+        painter = self._painter
+        ai = getattr(painter, "ai", None)
+        if ai is None:
+            self.statusBar().showMessage("A IA ainda está se preparando…", 3000)
+            return
+        if self._ai_working:
+            return
+        self._ai_working = True
+        self.viewport.setCursor(Qt.BusyCursor)
+        self.statusBar().showMessage("A IA está reconhecendo a parte…")
+
+        def done(faces):
+            self._ai_working = False
+            self.viewport.unsetCursor()
+            if self._painter is not painter:
+                return
+            if len(faces) == 0:
+                self.statusBar().showMessage("A IA não reconheceu nada aqui; tente outro ponto ou o pincel.", 6000)
+                return
+            painter.begin_stroke()
+            self._apply_paint(faces, render=True)
+            self._seg_refresh_parts()
+            self.statusBar().showMessage("Clique de novo no mesmo lugar para pegar uma região maior; "
+                                         "Ctrl+Z desfaz.", 8000)
+
+        def fail(m, tb):
+            self._ai_working = False
+            self.viewport.unsetCursor()
+            log.error("clique IA falhou: %s\n%s", m, tb)
+            self.statusBar().showMessage("A IA não conseguiu reconhecer esta parte.", 6000)
+
+        run_task(ai.select, int(face), on_done=done, on_error=fail)
 
     def _seg_rgb(self):
         seg = self._painter.seg
@@ -1613,6 +1687,9 @@ class MainWindow(QMainWindow):
             return
         if self.seg_panel.tool() == "contorno":
             self._contour_click(face, point)
+            return
+        if self.seg_panel.tool() == "ia":
+            self._ai_click(face)
             return
         self._painter.begin_stroke()
         self._last_paint_pt = None

@@ -748,7 +748,7 @@ class Viewport(QWidget):
                     view._stroke = tool
                     return
                 face, pt = view.pick_paint(x, y)
-                if tool == "contorno":  # clique simples, sem arrastar
+                if tool in ("contorno", "ia"):  # clique simples, sem arrastar
                     if face is not None:
                         view.paint_pressed.emit(face, pt)
                     return

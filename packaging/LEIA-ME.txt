@@ -15,3 +15,6 @@ Se algo der errado:
   O resultado fica em autoteste.txt nessa mesma pasta de logs.
 
 Os modelos de exemplo ficam em _internal\assets\samples.
+
+A ferramenta "Clique IA" usa o MobileSAM (licença Apache 2.0, de Chaoning Zhang e outros),
+que roda no seu computador, sem internet. Licença em _internal\assets\models.
