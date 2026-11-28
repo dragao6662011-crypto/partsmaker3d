@@ -99,7 +99,10 @@ def _orient(mesh, labels, boundary: Boundary, origin, normal) -> np.ndarray:
     return normal if da - db >= 0 else -normal
 
 
-def _snap_to_hint(seg: Segmentation, boundary: Boundary, origin, normal):
+def _snap_to_hint(seg: Segmentation, boundary: Boundary, origin, normal, pts=None, edge: float = 0.0):
+    """Plano sugerido (Contorno ou identificação automática) para esta fronteira, se a pintura
+    ATUAL ainda está nele. Se o usuário retocou com o pincel e a cor saiu do plano, vale a
+    pintura (a sugestão antiga é ignorada)."""
     for h in reversed(seg.hints):  # o mais recente (corte reto do Contorno) vale primeiro
         if {h.a, h.b} != {boundary.a, boundary.b}:
             continue
@@ -108,6 +111,10 @@ def _snap_to_hint(seg: Segmentation, boundary: Boundary, origin, normal):
             continue
         if abs(float((origin - h.origin) @ hn)) > 2.0:
             continue
+        if pts is not None:
+            dist = np.abs((pts - h.origin) @ hn)
+            if float(np.median(dist)) > max(2.5 * edge, 0.05) or float(np.percentile(dist, 90)) > max(6 * edge, 0.2):
+                continue  # a pintura mudou desde a sugestão
         # o centro do contorno precisa cair dentro da região sugerida
         return np.asarray(h.origin, float), (hn if h.a == boundary.a else -hn)
     return None
@@ -167,10 +174,11 @@ def plan_slabs(mesh: trimesh.Trimesh, seg: Segmentation, manifold=None):
     notes = []
     slabs = []
     rejected = []
+    edge = float(np.median(mesh.edges_unique_length))
     for bd in boundaries(mesh, labels):
         pts = mesh.vertices[bd.vertices]
         origin, normal, flat = fit_plane(pts)
-        snapped = _snap_to_hint(seg, bd, origin, normal)
+        snapped = _snap_to_hint(seg, bd, origin, normal, pts, edge)
         if snapped is not None:
             origin, normal = snapped
         else:
@@ -407,7 +415,8 @@ def _slabs_against_paint(mesh, labels, comps, slabs, tree=None) -> set[int]:
             area = float(comp.area_faces[wrong][away].sum())
             if float(comp.area_faces[wrong].sum()) > 0.5 * label_area[other]:
                 continue  # as duas cores continuam juntas aqui: a separação pela pintura resolve
-            if area > max(0.01 * votes[win], 25 * edge * edge):
+            # pintura (até um retoque de pincel) que o plano passaria para a outra peça
+            if area > max(0.01 * min(votes[win], label_area[other]), 25 * edge * edge):
                 bad.add(i)
     return bad
 

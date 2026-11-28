@@ -350,3 +350,22 @@ def test_wavy_paint_gets_flat_joint_with_connector():
     an = ops.analyze_joint(doc.state, j["id"])
     sug, _ = ops.suggest_connectors(doc.state, j["id"], an, base_config(get_profile("PLA")))
     assert sug
+
+
+def test_brush_touch_up_wins_over_contour_line():
+    """Contorno marcou a linha em z=20, depois o pincel levou o amarelo até o cinto (z=21,5):
+    o corte vai para a pintura final, reto e liso (sem leque)."""
+    from partsmaker3d.segmentation.labels import PartLabel, Segmentation, paint_mesh
+    from partsmaker3d.segmentation.slab import Slab
+    cyl = trimesh.creation.cylinder(radius=8, height=40, sections=96)
+    cyl.apply_translation((0, 0, 20))
+    m = paint_mesh(cyl)
+    c = m.triangles_center
+    lab = np.where(c[:, 2] > 20, 0, 1).astype(np.int32)
+    seg = Segmentation(lab, [PartLabel("Corpo", (0, 0, 1)), PartLabel("Calça", (1, 1, 0))])
+    seg.hints.append(Slab(np.array([0, 0, 20.0]), np.array([0, 0, 1.0]), None, 0, 1))
+    seg.labels[(c[:, 2] > 20) & (c[:, 2] < 21.5)] = 1
+    res = split_by_labels(m, seg)
+    assert res.valid
+    (_, _, pl), = res.joints
+    assert not pl.get("superficie") and abs(pl["origem"][2] - 21.5) < 0.3
