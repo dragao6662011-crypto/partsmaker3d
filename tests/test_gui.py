@@ -46,7 +46,7 @@ def test_full_flow(win, qtbot, models, tmp_path):
     assert np.isclose(win.doc.parts[0].extents[2], 100)
     assert "pronta" in win.lbl_state.text()
     assert win.a_export.isEnabled() and win.a_undo.isEnabled()
-    assert not win.a_cut_plane.isEnabled()  # etapa futura: visível porém desativada
+    assert not win.a_connectors.isEnabled()  # etapa futura: visível porém desativada
 
     # importar um segundo modelo (com defeitos) no mesmo projeto: correção automática
     win.ask_import_options = lambda r, reps: ImportOptions()
@@ -94,3 +94,62 @@ def test_click_selects_part(win, qtbot, models):
     win._on_viewport_click(pid)
     assert win.selected == [pid]
     assert win.viewport.pick_at(2, 2) is None
+
+
+def test_cut_mode_flow(win, qtbot, models):
+    from partsmaker3d.cutting.plane_cut import CutPlane, PlaneControls
+
+    win.ask_import_options = lambda r, reps: ImportOptions(y_up_to_z_up=True, target_height_mm=100)
+    win.show_cut_notes = lambda notes: None
+    win.open_model(str(models / "boneco_teste.glb"))
+    wait_idle(qtbot, win)
+    assert win.a_cut_plane.isEnabled()
+    win.start_cut()
+    assert win.cut_dock.isVisible() and win.viewport.in_cut_mode
+    assert not win.a_undo.isEnabled() and not win.a_export.isEnabled()  # bloqueado durante o corte
+
+    # plano fora da peça: botão Cortar desativado
+    win.cut_panel.set_controls(PlaneControls("z", 101.5))
+    win.cut_panel._emit()
+    win._update_cut_preview()
+    assert not win.cut_panel.ok_btn.isEnabled()
+
+    # arrastar o plano no 3D atualiza o painel
+    win._on_widget_plane(np.array([0, 0, 1.0]), np.array([0, 0, 53.0]))
+    assert abs(win.cut_panel.position.value() - 53.0) < 1e-6
+    win._update_cut_preview()
+    assert win.cut_panel.ok_btn.isEnabled()
+    assert "Seção do corte" in win.cut_panel.info.text()
+
+    # cancelar não altera nada
+    win.cancel_cut()
+    assert not win.viewport.in_cut_mode and len(win.doc.parts) == 1
+
+    # cortar de verdade
+    win.start_cut()
+    win.cut_panel.set_controls(PlaneControls("z", 53.0))
+    win.cut_panel._emit()
+    win.confirm_cut()
+    wait_idle(qtbot, win)
+    assert [p.name for p in win.doc.parts] == ["boneco - superior", "boneco - inferior"]
+    assert all(p.mesh.is_watertight for p in win.doc.parts)
+    assert not win.viewport.in_cut_mode and win.tools_dock.isVisible()
+    win.undo()
+    assert len(win.doc.parts) == 1
+
+
+def test_cut_open_mesh_offers_repair(win, qtbot, tmp_path):
+    import trimesh
+    s = trimesh.creation.icosphere(3, radius=10)
+    trimesh.Trimesh(s.vertices, s.faces[2:], process=False).export(tmp_path / "aberta.stl")
+    win.ask_import_options = lambda r, reps: ImportOptions(repair=False)
+    win.open_model(str(tmp_path / "aberta.stl"))
+    wait_idle(qtbot, win)
+    asked = []
+    win.ask_repair_before_cut = lambda msg: asked.append(msg) or True
+    win.start_cut()
+    win.confirm_cut()
+    wait_idle(qtbot, win)
+    wait_idle(qtbot, win)
+    assert asked and len(win.doc.parts) == 2
+    assert all(p.mesh.is_watertight for p in win.doc.parts)

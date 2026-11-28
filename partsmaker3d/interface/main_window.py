@@ -4,6 +4,8 @@ from __future__ import annotations
 import logging
 import os
 
+import numpy as np
+
 from PySide6.QtCore import QSettings, Qt, QTimer, QUrl
 from PySide6.QtGui import QAction, QDesktopServices, QKeySequence
 from PySide6.QtWidgets import (
@@ -17,7 +19,7 @@ from ..core.mesh_import import FILE_FILTER, ImportError_, load_model
 from ..core.mesh_repair import RepairOptions
 from ..core.mesh_validation import analyze_mesh, analyze_parts
 from ..core.part import Part
-from ..core.units import Unit, format_dims_compact as format_dims
+from ..core.units import Unit, format_dims_compact as format_dims, format_length
 from ..project import operations as ops
 from ..project.document import Document
 from ..project.project_manager import PROJECT_EXT, PROJECT_FILTER, ProjectError, open_project, save_project
@@ -25,6 +27,7 @@ from . import theme
 from .dialogs import (
     AboutDialog, ExportDialog, ImportAssistantDialog, RepairResultDialog, SizeDialog,
 )
+from .cut_panel import CutPanel
 from .panels import HistoryPanel, PartsPanel, ReportPanel, RightPanel, ToolsPanel
 from .viewport import Viewport
 from .workers import run_task
@@ -32,6 +35,24 @@ from .workers import run_task
 log = logging.getLogger(__name__)
 
 MODEL_EXTS = (".stl", ".obj", ".glb", ".gltf", ".ply", ".3mf")
+
+
+def _safe_cut(part, plane, repair_first=False):
+    """Executa o corte em segundo plano; devolve CutError em vez de lançar."""
+    from ..cutting.plane_cut import CutError
+    repairs = []
+    try:
+        if repair_first:
+            repairs = ops.compute_repairs([part], RepairOptions())
+            if repairs[0].changed:
+                part = part.with_(mesh=repairs[0].mesh)
+            else:
+                repairs = []
+        return repairs, ops.compute_cut(part, plane)
+    except CutError as exc:
+        if repair_first:
+            exc.needs_repair = False
+        return exc
 
 
 def load_and_analyze(path: str):
@@ -141,11 +162,12 @@ class MainWindow(QMainWindow):
 
         # Ferramentas de etapas futuras: visíveis, desativadas, com a etapa no tooltip.
         def future(name, text, icon, stage):
-            a = A(name, text, icon, None, f"{text}: disponível na {stage} do desenvolvimento.", enabled=False)
+            a = A(name, text, icon, None, f"{text}: chega numa próxima etapa ({stage}).", enabled=False)
             a.setProperty("future", True)
             return a
-        self.a_cut_plane = future("cut_plane", "Corte por plano", "cut", "Etapa 2")
-        self.a_cut_select = future("cut_select", "Corte por seleção", "brush", "Etapa 2")
+        self.a_cut_plane = A("cut_plane", "Corte por plano", "cut", "C",
+                             "Dividir a peça selecionada em duas com um plano de corte", self.start_cut)
+        self.a_cut_select = future("cut_select", "Corte por seleção", "brush", "Etapa 4")
         self.a_connectors = future("connectors", "Criar encaixes", "connector", "Etapa 3")
         self.a_funko = future("funko", "Modo Funko", "funko", "Etapa 4")
 
@@ -165,7 +187,7 @@ class MainWindow(QMainWindow):
         self.a_logs = A("logs", "Abrir pasta de logs", None, None, "Abrir a pasta com os registros de erros",
                         self.open_logs)
 
-        self.doc_actions = [self.a_analyze, self.a_repair, self.a_split, self.a_upright, self.a_rot_x,
+        self.doc_actions = [self.a_cut_plane, self.a_analyze, self.a_repair, self.a_split, self.a_upright, self.a_rot_x,
                             self.a_rot_y, self.a_rot_z, self.a_floor, self.a_size, self.a_export,
                             self.a_hide, self.a_show_all]
         self.sel_actions = [self.a_rename, self.a_color, self.a_delete]
@@ -176,7 +198,7 @@ class MainWindow(QMainWindow):
         tb.setMovable(False)
         tb.setToolButtonStyle(Qt.ToolButtonTextUnderIcon)
         for a in (self.a_new, self.a_open, self.a_save, None, self.a_undo, self.a_redo, None,
-                  self.a_import, self.a_export):
+                  self.a_import, self.a_export, None, self.a_cut_plane):
             tb.addSeparator() if a is None else tb.addAction(a)
         self.addToolBar(Qt.TopToolBarArea, tb)
         vt = QToolBar("Visualização", self)
@@ -214,9 +236,9 @@ class MainWindow(QMainWindow):
     def _create_docks(self):
         groups = [
             ("Seleção", [self.a_select]),
-            ("Malha", [self.a_analyze, self.a_repair, self.a_split]),
+            ("Malha", [self.a_analyze, self.a_repair]),
             ("Posição e tamanho", [self.a_upright, self.a_rot_z, self.a_floor, self.a_size, self.a_restore]),
-            ("Separação (em breve)", [self.a_cut_plane, self.a_cut_select]),
+            ("Separação", [self.a_cut_plane, self.a_split, self.a_cut_select]),
             ("Encaixes (em breve)", [self.a_connectors, self.a_funko]),
         ]
         self.tools_panel = ToolsPanel(groups)
@@ -226,6 +248,27 @@ class MainWindow(QMainWindow):
         left.setFeatures(QDockWidget.DockWidgetMovable)
         left.setMinimumWidth(210)
         self.addDockWidget(Qt.LeftDockWidgetArea, left)
+
+        self.tools_dock = left
+        self.cut_panel = CutPanel()
+        self.cut_dock = QDockWidget("Corte por plano", self)
+        self.cut_dock.setObjectName("dock_cut")
+        self.cut_dock.setWidget(self.cut_panel)
+        self.cut_dock.setFeatures(QDockWidget.NoDockWidgetFeatures)
+        self.cut_dock.setMinimumWidth(300)
+        self.addDockWidget(Qt.LeftDockWidgetArea, self.cut_dock)
+        self.cut_dock.hide()
+        self.cut_panel.plane_changed.connect(self._on_cut_plane)
+        self.cut_panel.preview_toggled.connect(lambda _on: self._schedule_cut_preview())
+        self.cut_panel.confirmed.connect(self.confirm_cut)
+        self.cut_panel.cancelled.connect(self.cancel_cut)
+        self.viewport.plane_moved.connect(self._on_widget_plane)
+        self._cut_target: str | None = None
+        self._cut_plane = None
+        self._cut_timer = QTimer(self)
+        self._cut_timer.setSingleShot(True)
+        self._cut_timer.setInterval(40)
+        self._cut_timer.timeout.connect(self._update_cut_preview)
 
         self.parts_panel = PartsPanel()
         self.parts_panel.selection_changed.connect(self._on_list_selection)
@@ -289,7 +332,7 @@ class MainWindow(QMainWindow):
 
     def _update_actions(self):
         has = bool(self.doc.parts)
-        busy = self._busy
+        busy = self._busy or getattr(self, "_cut_target", None) is not None
         for a in self.doc_actions:
             a.setEnabled(has and not busy)
         for a in self.sel_actions:
@@ -586,10 +629,14 @@ class MainWindow(QMainWindow):
 
     # ============================================================ operações
     def undo(self):
+        if self._cut_target is not None:
+            return
         if self.doc.undo():
             self.refresh()
 
     def redo(self):
+        if self._cut_target is not None:
+            return
         if self.doc.redo():
             self.refresh()
 
@@ -706,6 +753,135 @@ class MainWindow(QMainWindow):
         from ..logging_setup import log_dir
         QDesktopServices.openUrl(QUrl.fromLocalFile(log_dir()))
 
+    # ================================================================= corte
+    def start_cut(self):
+        if self._busy or not self.doc.parts:
+            return
+        if len(self.selected) == 1:
+            part = self.doc.state.part(self.selected[0])
+        elif len(self.doc.parts) == 1:
+            part = self.doc.parts[0]
+        else:
+            QMessageBox.information(self, "Corte por plano",
+                                    "Selecione uma peça (clique nela ou na lista) para cortar.")
+            return
+        self._cut_target = part.id
+        self.selected = [part.id]
+        self.parts_panel.select_ids(self.selected)
+        self.viewport.set_selection([])
+        self.tools_dock.hide()
+        self.cut_dock.show()
+        self.cut_dock.raise_()
+        bounds = part.mesh.bounds
+        from ..cutting.plane_cut import PlaneControls, plane_from_controls
+        controls = PlaneControls(axis="z", position=float((bounds[0][2] + bounds[1][2]) / 2))
+        self._cut_plane = plane_from_controls(bounds, controls)
+        self.viewport.enter_cut_mode(part, self._cut_plane, self.doc.next_color())
+        self.cut_panel.start(part.name, bounds, controls)
+        self._update_actions()
+        self.statusBar().showMessage("Posicione o plano e clique em Cortar (Enter). Esc cancela.")
+
+    def _on_cut_plane(self, payload):
+        plane, update_widget = payload
+        self._cut_plane = plane
+        if update_widget:
+            self.viewport.set_cut_plane(plane)
+        self._schedule_cut_preview()
+
+    def _on_widget_plane(self, normal, origin):
+        if self._cut_target is None:
+            return
+        from ..cutting.plane_cut import CutPlane
+        if np.linalg.norm(normal) < 1e-9:
+            return
+        self.cut_panel.set_from_plane(CutPlane(tuple(origin), tuple(normal)))
+
+    def _schedule_cut_preview(self):
+        if self._cut_target is not None:
+            self._cut_timer.start()
+
+    def _update_cut_preview(self):
+        if self._cut_target is None or self._cut_plane is None:
+            return
+        part = self.doc.state.part(self._cut_target)
+        from ..cutting.plane_cut import section_extents, side_names
+        plane = self._cut_plane
+        self.viewport.update_cut_preview(plane, self.cut_panel.preview.isChecked())
+        d = plane.signed_distance(part.mesh.vertices)
+        if d.min() >= 0 or d.max() <= 0:
+            self.cut_panel.set_info(f"<span style='color:{theme.WARN}'>O plano está fora da peça.</span>")
+            self.cut_panel.ok_btn.setEnabled(False)
+            return
+        self.cut_panel.ok_btn.setEnabled(True)
+        sec = section_extents(part.mesh, plane)
+        pos, neg = side_names(plane)
+        html = f"Vai gerar: <b>{part.name} - {pos}</b> e <b>{part.name} - {neg}</b>"
+        if sec:
+            html += (f"<br>Seção do corte: <b>{format_length(sec[0], self.display_unit)} × "
+                     f"{format_length(sec[1], self.display_unit)}</b>")
+        self.cut_panel.set_info(html)
+
+    def _end_cut_mode(self):
+        self._cut_timer.stop()
+        self._cut_target = None
+        self._cut_plane = None
+        self.viewport.exit_cut_mode()
+        self.cut_dock.hide()
+        self.tools_dock.show()
+        self.statusBar().clearMessage()
+        self._update_actions()
+
+    def cancel_cut(self):
+        if self._cut_target is not None:
+            self._end_cut_mode()
+            self.viewport.set_selection(self.selected)
+
+    def confirm_cut(self, repair_first: bool = False):
+        if self._cut_target is None or self._cut_plane is None or self._busy:
+            return
+        part = self.doc.state.part(self._cut_target)
+        plane = self._cut_plane
+        self.set_busy("Cortando…")
+        run_task(_safe_cut, part, plane, repair_first,
+                 on_done=lambda res: self._finish_cut(part.id, res),
+                 on_error=lambda m, tb: self._error("Falha no corte", m, tb))
+
+    def ask_repair_before_cut(self, message: str) -> bool:
+        r = QMessageBox.question(self, "Corrigir antes de cortar",
+                                 message + "\n\nCorrigir a malha automaticamente e cortar?")
+        return r == QMessageBox.Yes
+
+    def _finish_cut(self, part_id, res):
+        if self._closed:
+            return
+        self.set_busy(None)
+        from ..cutting.plane_cut import CutError
+        if isinstance(res, CutError):
+            if res.needs_repair and self.ask_repair_before_cut(str(res)):
+                self.confirm_cut(repair_first=True)
+            elif not res.needs_repair:
+                self._error("Não foi possível cortar", str(res))
+            return
+        repairs, result = res
+        if not result.valid:
+            failed = "; ".join(f"{c.label}: {c.detail}" for c in result.checks if not c.ok)
+            self._error("Corte recusado",
+                        "O corte não passou na verificação e o projeto não foi alterado.\n" + failed)
+            return
+        if repairs:
+            ops.apply_repairs(self.doc, [self.doc.state.part(part_id)], repairs)
+        a_id, b_id = ops.apply_cut(self.doc, part_id, result)
+        self._end_cut_mode()
+        self.selected = [a_id]
+        self.refresh()
+        summary = " · ".join(c.label for c in result.checks)
+        self.statusBar().showMessage(f"Corte concluído e verificado: {summary}", 10000)
+        if result.notes:
+            self.show_cut_notes(result.notes)
+
+    def show_cut_notes(self, notes):
+        QMessageBox.information(self, "Corte concluído", "\n\n".join(notes))
+
     # ============================================================== seleção
     def _on_viewport_click(self, pid):
         mods = QApplication.keyboardModifiers()
@@ -764,6 +940,7 @@ class MainWindow(QMainWindow):
     def closeEvent(self, event):
         if self.confirm_discard():
             self._closed = True
+            self._cut_timer.stop()
             if self._busy:
                 QApplication.restoreOverrideCursor()
             self.viewport.close()

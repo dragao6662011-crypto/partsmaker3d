@@ -26,7 +26,6 @@ class Document:
         self.original_parts: tuple[Part, ...] = ()  # como foi lido do arquivo
         self.display_unit: Unit = DEFAULT_UNIT
         self.operations: list[dict] = []
-        self.cuts: list[dict] = []  # Etapa 2
         self.connectors: list[dict] = []  # Etapa 3
         self.tolerances: dict = {k: (v.copy() if isinstance(v, dict) else v) for k, v in DEFAULT_TOLERANCES.items()}
         self.created = datetime.now().isoformat(timespec="seconds")
@@ -41,6 +40,10 @@ class Document:
     @property
     def parts(self) -> tuple[Part, ...]:
         return self.state.parts
+
+    @property
+    def cuts(self) -> list[dict]:
+        return list(self.state.cuts)
 
     def apply(self, label: str, new_state: DocState, details: dict | None = None) -> None:
         """Aplica uma operação registrando-a no histórico."""

@@ -66,6 +66,10 @@ class DocState:
     """Estado versionado pelo histórico."""
 
     parts: tuple[Part, ...] = ()
+    cuts: tuple[dict, ...] = ()  # cortes aplicados (entram no desfazer/refazer)
+
+    def with_cuts(self, cuts) -> "DocState":
+        return replace(self, cuts=tuple(cuts))
 
     def with_parts(self, parts) -> "DocState":
         return replace(self, parts=tuple(parts))

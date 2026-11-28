@@ -104,7 +104,6 @@ def open_project(path: str) -> Document:
         doc.original.file_unit = Unit.parse(units.get("arquivo_original", "mm"))
         if orig.get("armazenado"):
             doc.original.data = zf.read(orig["armazenado"])
-        doc.cuts = manifest.get("cortes", [])
         doc.connectors = manifest.get("encaixes", [])
         doc.tolerances = manifest.get("tolerancias", doc.tolerances)
         doc.operations = manifest.get("historico", [])
@@ -124,7 +123,7 @@ def open_project(path: str) -> Document:
                                   mesh=_mesh_from_bytes(zf.read(entry["malha"])),
                                   source="original", id=entry["id"]))
     doc.original_parts = tuple(originals)
-    doc.history.reset(doc.state.with_parts(parts), "Projeto aberto")
+    doc.history.reset(doc.state.with_parts(parts).with_cuts(manifest.get("cortes", [])), "Projeto aberto")
     doc.dirty = False
     log.info("Projeto aberto: %s (%d peças)", path, len(parts))
     return doc

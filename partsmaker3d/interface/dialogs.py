@@ -373,9 +373,11 @@ class AboutDialog(QDialog):
         lay.addWidget(_hint(
             "Separação, preparação e montagem de modelos 3D para impressão.<br><br>"
             "Etapa 1 (Fundação): importação, visualização, análise e correção de malha, "
-            "dimensões e escala, projetos e exportação.<br><br>"
+            "dimensões e escala, projetos e exportação.<br>"
+            "Etapa 2 (Cortes): corte por plano nos três eixos e inclinado, com tampas "
+            "fechadas e verificação das peças.<br><br>"
             "Bibliotecas: PySide6 (LGPL-3.0), VTK e PyVista (BSD-3/MIT), trimesh (MIT), "
-            "NumPy e SciPy (BSD-3), NetworkX (BSD-3), lxml (BSD-3)."
+            "NumPy e SciPy (BSD-3), NetworkX (BSD-3), lxml (BSD-3), Manifold3D (Apache-2.0)."
         ))
         bb = QDialogButtonBox(QDialogButtonBox.Ok)
         bb.accepted.connect(self.accept)
