@@ -19,7 +19,7 @@ from scipy.sparse import coo_matrix
 from scipy.sparse.csgraph import connected_components
 from scipy.spatial import cKDTree
 
-from ..connectors.shapes import to_manifold, to_trimesh
+from ..connectors.shapes import apply, to_manifold, to_trimesh
 from ..cutting.plane_cut import CutError
 from .labels import Segmentation, clean_specks, fill_unassigned, face_adjacency_lists
 from .surface_cut import SurfaceJoint, split_along_paint
@@ -276,6 +276,81 @@ def _split_rest(mesh, seg, comps, slabs):
     return out, out_joints, notes
 
 
+def _rectify_pair(mesh, labels, m_full, a, b, mesh_a, mesh_b):
+    """Endireita a ligação entre as peças ``a`` e ``b`` que foram separadas pela pintura.
+
+    Acha o plano que melhor representa a fronteira pintada e, numa faixa fina em volta dele e
+    só no miolo da seção, redistribui o material: acima do plano vai para ``a``, abaixo para
+    ``b``. Resultado: contato plano e liso (aceita encaixe); a pintura só muda dentro da faixa.
+    Devolve (malha_a, malha_b, plano) ou None se não der com segurança."""
+    bds = [bd for bd in boundaries(mesh, labels) if {bd.a, bd.b} == {a, b}]
+    if not bds:
+        return None
+    bd0 = bds[0] if bds[0].a == a else Boundary(a, b, bds[0].vertices, bds[0].edges)
+    pts = mesh.vertices[np.unique(np.concatenate([bd.vertices for bd in bds]))]
+    if len(pts) < 12:
+        return None
+    origin, normal, _ = fit_plane(pts)
+    normal = _orient(mesh, labels, bd0, origin, normal)
+    origin, normal = _paint_plane(mesh, labels, bd0, pts, origin, normal)
+    n = normal / np.linalg.norm(normal)
+    edge = float(np.median(mesh.edges_unique_length))
+    cs, frame = local_section(m_full, origin, n)
+    inv = np.linalg.inv(frame)
+    loc = np.c_[pts, np.ones(len(pts))] @ inv.T
+    hull = hull_section(loc[:, :2])
+    if hull.area() < 0.05:
+        return None
+    regions = [r for r in section_regions(cs) if (r ^ hull).area() > 0.2 * r.area()]
+    if not regions:
+        return None
+    fp = regions[0]
+    for r in regions[1:]:
+        fp = fp + r
+    fp = fp ^ hull.offset(2 * edge, mf.JoinType.Round)
+    opened = _without_thin_flaps(Slab(origin, n, fp))
+    if opened is not None:
+        fp = opened.footprint
+    if fp.area() < 0.3 * hull.area():
+        return None
+    # faixa: toda a fronteira que cai no miolo precisa ficar dentro dela (senão sobram lascas)
+    from matplotlib.path import Path
+    grown = fp.offset(3 * edge, mf.JoinType.Round)
+    inside = np.zeros(len(loc), bool)
+    for poly in grown.to_polygons():
+        if len(poly) >= 3:
+            inside ^= Path(np.asarray(poly)).contains_points(loc[:, :2])
+    if inside.sum() < 6:
+        return None
+    d = float(np.abs(loc[inside, 2]).max()) + 2 * edge
+    if d > 0.4 * np.sqrt(fp.area()):
+        return None  # a pintura sobe e desce demais: endireitar mudaria muito a cor
+    up = apply(mf.Manifold.extrude(fp, d), frame)
+    down = apply(mf.Manifold.extrude(fp, d).translate((0, 0, -d)), frame)
+    try:
+        A, B = to_manifold(mesh_a), to_manifold(mesh_b)
+        if A.status().name != "NoError" or B.status().name != "NoError":
+            return None
+        U = A + B
+        band = up + down
+        A2 = (A - band) + (U ^ up)
+        B2 = (B - band) + (U ^ down)
+    except Exception:  # noqa: BLE001
+        return None
+    if A2.is_empty() or B2.is_empty():
+        return None
+    va, vb = A.volume() + B.volume(), A2.volume() + B2.volume()
+    if abs(va - vb) > 0.005 * va + 1e-6:
+        return None
+    big = lambda x: [c for c in x.decompose() if c.volume() > 1e-3 * va]  # noqa: E731
+    if len(big(A2)) > len(big(A)) or len(big(B2)) > len(big(B)):
+        return None  # criaria pedaço solto
+    ta, tb = to_trimesh(A2), to_trimesh(B2)
+    if not (ta.is_watertight and tb.is_watertight):
+        return None
+    return ta, tb, {"origem": [float(x) for x in origin], "normal": [float(x) for x in n]}
+
+
 def _without_thin_flaps(sl: Slab) -> Slab | None:
     """A mesma lâmina sem as partes finas grudadas na seção (abas, babados): abertura morfológica."""
     fp = sl.footprint
@@ -406,6 +481,36 @@ def split_by_labels(mesh: trimesh.Trimesh, seg: Segmentation) -> SplitResult:
         group = by_label[li]
         mesh_l = group[0] if len(group) == 1 else trimesh.util.concatenate(group)
         pieces.append((part.name, mesh_l, part.color))
+    # ligações que seguiram a pintura: no miolo, troca a tampa serrilhada por um plano liso
+    rect_joints = []
+    if surface_joints:
+        slab_pairs = {frozenset((s.a, s.b)) for s in slabs}
+        pos = {li: k for k, li in enumerate(li for li in range(len(seg.parts)) if li in by_label)}
+        done = set()
+        for j in surface_joints:
+            pair = frozenset((j.a, j.b))
+            if pair in slab_pairs or pair in done or j.a not in pos or j.b not in pos:
+                continue
+            done.add(pair)
+            ka, kb = pos[j.a], pos[j.b]
+            got = _rectify_pair(mesh, seg.labels, m, j.a, j.b, pieces[ka][1], pieces[kb][1])
+            if got is None:
+                continue
+            ma, mb, plane = got
+            pieces[ka] = (pieces[ka][0], ma, pieces[ka][2])
+            pieces[kb] = (pieces[kb][0], mb, pieces[kb][2])
+            rect_joints.append((j.a, j.b, plane))
+        if rect_joints:
+            fixed = {frozenset((a, b)) for a, b, _ in rect_joints}
+            surface_joints = [j for j in surface_joints if frozenset((j.a, j.b)) not in fixed]
+            notes = [n for n in notes if not any(
+                n.startswith(f"{seg.parts[a].name} e {seg.parts[b].name}: a ligação não é plana") or
+                n.startswith(f"{seg.parts[b].name} e {seg.parts[a].name}: a ligação não é plana")
+                for a, b, _ in rect_joints)]
+            for a, b, _ in rect_joints:
+                notes.append(f"{seg.parts[a].name} e {seg.parts[b].name}: a pintura não era reta; no miolo da "
+                             "ligação o corte foi alinhado num plano liso (aceita encaixe) e só a borda segue a "
+                             "pintura.")
     missing = [p.name for i, p in enumerate(seg.parts) if i not in by_label and (seg.labels == i).any()]
     if missing:
         notes.append("Não viraram peça separada: " + ", ".join(missing) + ".")
@@ -420,6 +525,9 @@ def split_by_labels(mesh: trimesh.Trimesh, seg: Segmentation) -> SplitResult:
                        for a, b, pl in joints)
             if not same:  # dois pés na mesma base, no mesmo plano: uma ligação só
                 joints.append((names[s.a], names[s.b], s.to_dict()))
+    for a, b, plane in rect_joints:
+        if a in names and b in names:
+            joints.append((names[a], names[b], plane))
     for j in surface_joints:
         if j.a in names and j.b in names and j.a != j.b:
             # já existe uma ligação plana entre as mesmas peças: ela é a que recebe encaixe;

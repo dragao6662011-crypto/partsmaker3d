@@ -247,7 +247,9 @@ def _tri_area(vertices, tris, extra) -> float:
     v = _verts_with(vertices, tris, extra)
     t = np.where(tris < 0, len(vertices), tris)
     a, b, c = v[t[:, 0]], v[t[:, 1]], v[t[:, 2]]
-    return float(0.5 * np.linalg.norm(np.cross(b - a, c - a), axis=1).sum())
+    # área "projetada" (vetorial): só depende do contorno, não de como ele foi triangulado;
+    # uma tampa ondulada não parece maior do que a abertura realmente é
+    return float(0.5 * np.linalg.norm(np.cross(b - a, c - a).sum(axis=0)))
 
 
 def _tri_normal(vertices, tris, extra):
