@@ -12,6 +12,9 @@ def main(argv=None) -> int:
     from .logging_setup import setup_logging
 
     setup_logging()
+    if "--autoteste" in argv:
+        from .selftest import run
+        return run(window_test="--sem-janela" not in argv)
     from PySide6.QtWidgets import QApplication
 
     from . import APP_NAME
