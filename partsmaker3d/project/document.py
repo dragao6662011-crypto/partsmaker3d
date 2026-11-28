@@ -26,7 +26,6 @@ class Document:
         self.original_parts: tuple[Part, ...] = ()  # como foi lido do arquivo
         self.display_unit: Unit = DEFAULT_UNIT
         self.operations: list[dict] = []
-        self.connectors: list[dict] = []  # Etapa 3
         self.tolerances: dict = {k: (v.copy() if isinstance(v, dict) else v) for k, v in DEFAULT_TOLERANCES.items()}
         self.created = datetime.now().isoformat(timespec="seconds")
         self.dirty = False
@@ -100,7 +99,8 @@ class Document:
                 for p in self.parts
             ],
             "cortes": self.cuts,
-            "encaixes": self.connectors,
+            "juntas": [dict(j) for j in self.state.joints],
+            "encaixes": [{"junta": j["id"], **j["encaixe"]} for j in self.state.joints if j.get("encaixe")],
             "tolerancias": self.tolerances,
             "historico": self.operations,
         }

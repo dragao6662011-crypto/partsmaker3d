@@ -46,7 +46,7 @@ def test_full_flow(win, qtbot, models, tmp_path):
     assert np.isclose(win.doc.parts[0].extents[2], 100)
     assert "pronta" in win.lbl_state.text()
     assert win.a_export.isEnabled() and win.a_undo.isEnabled()
-    assert not win.a_connectors.isEnabled()  # etapa futura: visível porém desativada
+    assert win.a_connectors.isEnabled()
 
     # importar um segundo modelo (com defeitos) no mesmo projeto: correção automática
     win.ask_import_options = lambda r, reps: ImportOptions()
@@ -97,7 +97,7 @@ def test_click_selects_part(win, qtbot, models):
 
 
 def test_cut_mode_flow(win, qtbot, models):
-    from partsmaker3d.cutting.plane_cut import CutPlane, PlaneControls
+    from partsmaker3d.cutting.plane_cut import PlaneControls
 
     win.ask_import_options = lambda r, reps: ImportOptions(y_up_to_z_up=True, target_height_mm=100)
     win.show_cut_notes = lambda notes: None
@@ -153,3 +153,82 @@ def test_cut_open_mesh_offers_repair(win, qtbot, tmp_path):
     wait_idle(qtbot, win)
     assert asked and len(win.doc.parts) == 2
     assert all(p.mesh.is_watertight for p in win.doc.parts)
+
+
+def test_connector_flow(win, qtbot, models, tmp_path):
+    from partsmaker3d.cutting.plane_cut import PlaneControls
+
+    win.ask_import_options = lambda r, reps: ImportOptions(y_up_to_z_up=True, target_height_mm=100)
+    win.show_cut_notes = lambda notes: None
+    win.open_model(str(models / "boneco_teste.glb"))
+    wait_idle(qtbot, win)
+    win.start_cut()
+    win.cut_panel.set_controls(PlaneControls("z", 53.0))
+    win.cut_panel._emit()
+    win.confirm_cut()
+    wait_idle(qtbot, win)
+    vol_before = sorted(p.mesh.volume for p in win.doc.parts)
+
+    win.start_connectors()
+    wait_idle(qtbot, win)
+    assert win.conn_dock.isVisible() and not win.a_export.isEnabled()
+    assert win.conn_panel.suggestions.count() >= 2
+    assert win.conn_panel.suggestions.item(0).text().startswith("★")
+    qtbot.waitUntil(lambda: bool(win.viewport._preview_names), timeout=3000)  # prévia desenhada
+    assert win.conn_panel.apply_btn.isEnabled() is False  # precisa validar antes
+
+    # vistas de montagem (só visual)
+    win.toggle_section(True)
+    win.toggle_explode(True)
+    win.toggle_explode(False)
+    win.toggle_section(False)
+
+    win.build_connectors(win.conn_panel.config())
+    wait_idle(qtbot, win)
+    assert win.conn_panel.apply_btn.isEnabled(), win.conn_panel.checks.text()
+    win.apply_connectors(win.conn_panel.config())
+    assert win.doc.state.valid_joints()[0]["encaixe"] is not None
+    vol_after = sorted(p.mesh.volume for p in win.doc.parts)
+    assert vol_after != vol_before
+    assert all(p.mesh.is_watertight for p in win.doc.parts)
+
+    # trocar o tipo sem refazer o corte
+    win.conn_panel.suggestions.setCurrentRow(1)
+    win.build_connectors(win.conn_panel.config())
+    wait_idle(qtbot, win)
+    win.apply_connectors(win.conn_panel.config())
+    assert len(win.doc.parts) == 2
+
+    win.remove_connectors(win.doc.state.valid_joints()[0]["id"])
+    wait_idle(qtbot, win)
+    assert win.doc.state.valid_joints()[0]["encaixe"] is None
+    assert np.allclose(sorted(p.mesh.volume for p in win.doc.parts), vol_before)
+    win.close_connectors()
+    assert not win.conn_dock.isVisible() and win.a_export.isEnabled()
+    win.undo()  # desfaz a remoção: volta o encaixe
+    assert win.doc.state.valid_joints()[0]["encaixe"] is not None
+
+
+def test_connectors_need_a_cut(win, qtbot, models, monkeypatch):
+    from PySide6.QtWidgets import QMessageBox
+    shown = []
+    monkeypatch.setattr(QMessageBox, "information", lambda *a, **k: shown.append(a))
+    win.ask_import_options = lambda r, reps: ImportOptions()
+    win.open_model(str(models / "boneco_teste.glb"))
+    wait_idle(qtbot, win)
+    win.start_connectors()
+    assert shown and not win.conn_dock.isVisible()
+
+
+def test_profiles_dialog_and_calibration(win, tmp_path):
+    from partsmaker3d.connectors.tolerance import load_profiles
+    from partsmaker3d.interface.dialogs import ProfilesDialog
+    import trimesh
+    dlg = ProfilesDialog(win)
+    dlg.add_profile()
+    dlg.table.item(dlg.table.rowCount() - 1, 1).setText("0,22")
+    dlg.save()
+    mine = [p for p in load_profiles() if p.name.startswith("Meu perfil")]
+    assert mine and abs(mine[0].slide_clearance - 0.22) < 1e-9
+    paths = ProfilesDialog(win).export_calibration(str(tmp_path))
+    assert len(paths) == 2 and all(trimesh.load(p).is_watertight for p in paths)

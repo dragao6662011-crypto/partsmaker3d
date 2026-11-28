@@ -25,8 +25,9 @@ from ..project.document import Document
 from ..project.project_manager import PROJECT_EXT, PROJECT_FILTER, ProjectError, open_project, save_project
 from . import theme
 from .dialogs import (
-    AboutDialog, ExportDialog, ImportAssistantDialog, RepairResultDialog, SizeDialog,
+    AboutDialog, ExportDialog, ImportAssistantDialog, ProfilesDialog, RepairResultDialog, SizeDialog,
 )
+from .connector_panel import ConnectorPanel
 from .cut_panel import CutPanel
 from .panels import HistoryPanel, PartsPanel, ReportPanel, RightPanel, ToolsPanel
 from .viewport import Viewport
@@ -168,13 +169,23 @@ class MainWindow(QMainWindow):
         self.a_cut_plane = A("cut_plane", "Corte por plano", "cut", "C",
                              "Dividir a peça selecionada em duas com um plano de corte", self.start_cut)
         self.a_cut_select = future("cut_select", "Corte por seleção", "brush", "Etapa 4")
-        self.a_connectors = future("connectors", "Criar encaixes", "connector", "Etapa 3")
+        self.a_connectors = A("connectors", "Criar encaixes", "connector", "J",
+                              "Criar pinos e cavidades entre as peças cortadas (sugestão automática)",
+                              self.start_connectors)
+        self.a_profiles = A("profiles", "Perfis de tolerância…", None, None,
+                            "Folgas por material e peça de calibração", self.edit_profiles)
+        self.a_explode = A("v_explode", "Explodir", "components", "X",
+                           "Vista explodida: afasta as peças para ver como encaixam (só visual)",
+                           self.toggle_explode, checkable=True)
+        self.a_section = A("v_section", "Ver por dentro", "cut", "V",
+                           "Vista em corte: corta o desenho ao meio para ver pinos e cavidades (só visual)",
+                           self.toggle_section, checkable=True)
         self.a_funko = future("funko", "Modo Funko", "funko", "Etapa 4")
 
-        self.a_front = A("v_front", "Frente", "view-front", "1", "Vista frontal", lambda: self.viewport.view("front"))
-        self.a_side = A("v_side", "Lateral", "view-side", "3", "Vista lateral", lambda: self.viewport.view("side"))
-        self.a_top = A("v_top", "Topo", "view-top", "7", "Vista superior", lambda: self.viewport.view("top"))
-        self.a_iso = A("v_iso", "Isométrica", "view-iso", "0", "Vista isométrica", lambda: self.viewport.view("iso"))
+        self.a_front = A("v_front", "Frente", "view-front", "1", "Vista frontal", lambda: self._view("front"))
+        self.a_side = A("v_side", "Lateral", "view-side", "3", "Vista lateral", lambda: self._view("side"))
+        self.a_top = A("v_top", "Topo", "view-top", "7", "Vista superior", lambda: self._view("top"))
+        self.a_iso = A("v_iso", "Isométrica", "view-iso", "0", "Vista isométrica", lambda: self._view("iso"))
         self.a_frame = A("v_frame", "Enquadrar", "frame", "F", "Enquadrar o modelo", self.viewport.frame)
         self.a_edges = A("v_edges", "Arestas", "edges", "W", "Mostrar a malha (arestas)",
                          self.viewport.set_show_edges, checkable=True)
@@ -187,7 +198,7 @@ class MainWindow(QMainWindow):
         self.a_logs = A("logs", "Abrir pasta de logs", None, None, "Abrir a pasta com os registros de erros",
                         self.open_logs)
 
-        self.doc_actions = [self.a_cut_plane, self.a_analyze, self.a_repair, self.a_split, self.a_upright, self.a_rot_x,
+        self.doc_actions = [self.a_connectors, self.a_cut_plane, self.a_analyze, self.a_repair, self.a_split, self.a_upright, self.a_rot_x,
                             self.a_rot_y, self.a_rot_z, self.a_floor, self.a_size, self.a_export,
                             self.a_hide, self.a_show_all]
         self.sel_actions = [self.a_rename, self.a_color, self.a_delete]
@@ -206,7 +217,7 @@ class MainWindow(QMainWindow):
         vt.setMovable(False)
         vt.setToolButtonStyle(Qt.ToolButtonTextUnderIcon)
         for a in (self.a_front, self.a_side, self.a_top, self.a_iso, self.a_frame, None,
-                  self.a_edges, self.a_grid, self.a_rulers):
+                  self.a_edges, self.a_grid, self.a_rulers, None, self.a_explode, self.a_section):
             vt.addSeparator() if a is None else vt.addAction(a)
         self.addToolBar(Qt.TopToolBarArea, vt)
 
@@ -223,11 +234,11 @@ class MainWindow(QMainWindow):
         m = mb.addMenu("&Ferramentas")
         for a in (self.a_analyze, self.a_repair, self.a_split, None, self.a_upright, self.a_rot_x,
                   self.a_rot_y, self.a_rot_z, self.a_floor, self.a_size, self.a_restore, None,
-                  self.a_cut_plane, self.a_cut_select, self.a_connectors, self.a_funko):
+                  self.a_cut_plane, self.a_cut_select, None, self.a_connectors, self.a_profiles, self.a_funko):
             m.addSeparator() if a is None else m.addAction(a)
         m = mb.addMenu("&Visualizar")
         for a in (self.a_front, self.a_side, self.a_top, self.a_iso, self.a_frame, None,
-                  self.a_edges, self.a_grid, self.a_rulers):
+                  self.a_edges, self.a_grid, self.a_rulers, None, self.a_explode, self.a_section):
             m.addSeparator() if a is None else m.addAction(a)
         m = mb.addMenu("Aj&uda")
         m.addAction(self.a_logs)
@@ -239,7 +250,7 @@ class MainWindow(QMainWindow):
             ("Malha", [self.a_analyze, self.a_repair]),
             ("Posição e tamanho", [self.a_upright, self.a_rot_z, self.a_floor, self.a_size, self.a_restore]),
             ("Separação", [self.a_cut_plane, self.a_split, self.a_cut_select]),
-            ("Encaixes (em breve)", [self.a_connectors, self.a_funko]),
+            ("Encaixes e montagem", [self.a_connectors, self.a_funko, self.a_explode, self.a_section]),
         ]
         self.tools_panel = ToolsPanel(groups)
         left = QDockWidget("Ferramentas", self)
@@ -269,6 +280,25 @@ class MainWindow(QMainWindow):
         self._cut_timer.setSingleShot(True)
         self._cut_timer.setInterval(40)
         self._cut_timer.timeout.connect(self._update_cut_preview)
+
+        self.conn_panel = ConnectorPanel()
+        self.conn_dock = QDockWidget("Encaixes", self)
+        self.conn_dock.setObjectName("dock_connectors")
+        self.conn_dock.setWidget(self.conn_panel)
+        self.conn_dock.setFeatures(QDockWidget.NoDockWidgetFeatures)
+        self.conn_dock.setMinimumWidth(340)
+        self.addDockWidget(Qt.LeftDockWidgetArea, self.conn_dock)
+        self.conn_dock.hide()
+        self.conn_panel.joint_selected.connect(self._select_joint)
+        self.conn_panel.config_changed.connect(self._preview_connectors)
+        self.conn_panel.build_requested.connect(self.build_connectors)
+        self.conn_panel.apply_requested.connect(self.apply_connectors)
+        self.conn_panel.remove_requested.connect(self.remove_connectors)
+        self.conn_panel.profiles_requested.connect(self.edit_profiles)
+        self.conn_panel.closed.connect(self.close_connectors)
+        self._conn_joint: str | None = None
+        self._conn_build = None  # (config dict, JointBuild) do último "Gerar e validar"
+        self._analysis_cache: dict[tuple, object] = {}
 
         self.parts_panel = PartsPanel()
         self.parts_panel.selection_changed.connect(self._on_list_selection)
@@ -332,7 +362,8 @@ class MainWindow(QMainWindow):
 
     def _update_actions(self):
         has = bool(self.doc.parts)
-        busy = self._busy or getattr(self, "_cut_target", None) is not None
+        busy = (self._busy or getattr(self, "_cut_target", None) is not None
+                or getattr(self, "_conn_joint", None) is not None)
         for a in self.doc_actions:
             a.setEnabled(has and not busy)
         for a in self.sel_actions:
@@ -765,6 +796,8 @@ class MainWindow(QMainWindow):
             QMessageBox.information(self, "Corte por plano",
                                     "Selecione uma peça (clique nela ou na lista) para cortar.")
             return
+        if self.a_section.isChecked():
+            self.toggle_section(False)
         self._cut_target = part.id
         self.selected = [part.id]
         self.parts_panel.select_ids(self.selected)
@@ -882,6 +915,224 @@ class MainWindow(QMainWindow):
     def show_cut_notes(self, notes):
         QMessageBox.information(self, "Corte concluído", "\n\n".join(notes))
 
+    # ============================================================ encaixes
+    def start_connectors(self):
+        if self._busy or self._conn_joint is not None or self._cut_target is not None:
+            return
+        joints = self.doc.state.valid_joints()
+        if not joints:
+            QMessageBox.information(
+                self, "Criar encaixes",
+                "Os encaixes são criados entre duas peças que saíram de um corte.\n\n"
+                "Primeiro corte o modelo (Corte por plano ou Modo Funko) e depois volte aqui.")
+            return
+        jid = joints[0]["id"]
+        for j in joints:  # prefere a junta da peça selecionada
+            if any(s in (j["a"], j["b"]) for s in self.selected):
+                jid = j["id"]
+                break
+        self._conn_joint = jid
+        self.tools_dock.hide()
+        self.conn_dock.show()
+        self.conn_dock.raise_()
+        self._update_actions()
+        self._fill_joint_list(jid)
+        self._select_joint(jid)
+
+    def _joint(self, jid=None):
+        jid = jid or self._conn_joint
+        return next((j for j in self.doc.state.valid_joints() if j["id"] == jid), None)
+
+    def _fill_joint_list(self, select):
+        state = self.doc.state
+        items = [(j["id"], ops.joint_label(state, j), bool(j.get("encaixe"))) for j in state.valid_joints()]
+        self.conn_panel.set_joints(items, select)
+
+    def _select_joint(self, jid):
+        joint = self._joint(jid)
+        if joint is None:
+            return
+        self._conn_joint = jid
+        self._conn_build = None
+        state = self.doc.state
+        a, b = state.part(joint["a"]), state.part(joint["b"])
+        cfg = None
+        if joint.get("encaixe"):
+            from ..connectors.shapes import JointConfig
+            cfg = JointConfig.from_dict(joint["encaixe"])
+        self.conn_panel.set_part_names(a.name, b.name, cfg.pin_on if cfg else "b")
+        self.viewport.set_ghost([] if self.viewport.section_on else [joint["a"], joint["b"]])
+        self.viewport.clear_connector_preview()
+        if self.viewport.section_on:
+            self._apply_section_view()
+        meshes = (a.base_mesh if a.base_mesh is not None else a.mesh,
+                  b.base_mesh if b.base_mesh is not None else b.mesh)
+        key = (jid, tuple(joint["plano"]["origem"]), tuple(joint["plano"]["normal"]))
+        profile = self.conn_panel.current_profile()
+        hit = self._analysis_cache.get(key)
+        if hit is not None and hit[0] is meshes[0] and hit[1] is meshes[1]:  # mesmas malhas: reaproveita
+            self._show_analysis(jid, hit[2], cfg, profile)
+            return
+        self.conn_panel.set_busy_text("Analisando a superfície de contato…")
+        self.set_busy("Analisando a superfície de contato…")
+        run_task(ops.analyze_joint, state, jid,
+                 on_done=lambda an: self._analysis_done(key, meshes, jid, an, cfg, profile),
+                 on_error=lambda m, tb: self._error("Falha na análise", m, tb))
+
+    def _analysis_done(self, key, meshes, jid, analysis, cfg, profile):
+        if self._closed:
+            return
+        self.set_busy(None)
+        if len(self._analysis_cache) > 16:
+            self._analysis_cache.clear()
+        self._analysis_cache[key] = (*meshes, analysis)
+        if self._conn_joint == jid:
+            self._show_analysis(jid, analysis, cfg, profile)
+
+    def _show_analysis(self, jid, analysis, cfg, profile):
+        from ..connectors.suggest import base_config, suggest
+        u = self.display_unit
+        joint = self._joint(jid)
+        pin_on = cfg.pin_on if cfg else "b"
+        suggestions, message = suggest(analysis, base_config(profile, pin_on=pin_on))
+        main = analysis.main
+        if main is None:
+            html = f"<span style='color:{theme.WARN}'>Não há superfície de contato entre estas peças.</span>"
+        else:
+            html = (f"Contato: <b>{analysis.area:.0f} mm²</b>"
+                    f"{f' em {len(analysis.regions)} regiões' if len(analysis.regions) > 1 else ''} · "
+                    f"forma <b>{main.shape_text}</b><br>"
+                    f"Tamanho: <b>{format_length(main.major, u)} × {format_length(main.minor, u)}</b> · "
+                    f"maior círculo: <b>Ø {format_length(2 * main.inscribed_radius, u)}</b>")
+            if analysis.tilt_deg > 1:
+                html += f"<br>Inclinação do corte: <b>{analysis.tilt_deg:.0f}°</b>"
+        self._last_suggestions = suggestions
+        self.conn_panel.set_analysis(html, suggestions, message, cfg)
+        if joint is not None and cfg is not None:
+            self._preview_connectors(cfg)
+
+    def _preview_connectors(self, cfg):
+        joint = self._joint()
+        if joint is None or cfg is None or not cfg.connectors:
+            self.viewport.clear_connector_preview()
+            return
+        from ..connectors.builder import preview_meshes
+        try:
+            pins, cavs = preview_meshes(joint, cfg)
+        except Exception as exc:  # noqa: BLE001
+            log.warning("prévia de encaixe falhou: %s", exc)
+            return
+        pin_part = joint["a"] if cfg.pin_on == "a" else joint["b"]
+        cav_part = joint["b"] if cfg.pin_on == "a" else joint["a"]
+        self.viewport.show_connector_preview(pins, cavs, pin_part, cav_part)
+        self._conn_build = None
+
+    def build_connectors(self, cfg):
+        if self._busy or self._conn_joint is None:
+            return
+        jid = self._conn_joint
+        self.set_busy("Gerando e validando os encaixes…")
+        self.conn_panel.checks.setText("Gerando e validando…")
+        run_task(ops.build_connectors, self.doc.state, jid, cfg,
+                 on_done=lambda b: self._build_done(jid, cfg, b),
+                 on_error=lambda m, tb: self._error("Falha ao gerar encaixes", m, tb))
+
+    def _build_done(self, jid, cfg, build):
+        if self._closed:
+            return
+        self.set_busy(None)
+        if jid != self._conn_joint:
+            return
+        self._conn_build = (cfg.to_dict(), build)
+        self.conn_panel.show_checks(build)
+
+    def apply_connectors(self, cfg):
+        if self._conn_joint is None or self._conn_build is None:
+            return
+        saved, build = self._conn_build
+        if saved != cfg.to_dict() or not build.valid:
+            self.conn_panel.apply_btn.setEnabled(False)
+            return
+        ops.apply_connectors(self.doc, self._conn_joint, cfg, build)
+        self._conn_build = None
+        self.viewport.clear_connector_preview(render=False)
+        self.refresh()
+        self._fill_joint_list(self._conn_joint)
+        self.conn_panel.checks.setText(
+            f"<b style='color:{theme.OK}'>Encaixes aplicados.</b> Dá para desfazer (Ctrl+Z) ou trocar o tipo "
+            "aqui mesmo, sem refazer o corte.")
+        self.conn_panel.apply_btn.setEnabled(False)
+        self.statusBar().showMessage("Encaixes aplicados às peças.", 8000)
+
+    def remove_connectors(self, jid):
+        joint = self._joint(jid)
+        if joint is None or not joint.get("encaixe"):
+            self.statusBar().showMessage("Esta junta não tem encaixes.", 5000)
+            return
+        ops.remove_connectors(self.doc, jid)
+        self.viewport.clear_connector_preview(render=False)
+        self.refresh()
+        self._fill_joint_list(jid)
+        self._select_joint(jid)
+        self.statusBar().showMessage("Encaixes removidos; as peças voltaram ao corte original.", 8000)
+
+    def close_connectors(self):
+        if self._conn_joint is None:
+            return
+        self._conn_joint = None
+        self._conn_build = None
+        self.viewport.clear_connector_preview(render=False)
+        self.viewport.set_ghost([])
+        if self.viewport.section_on:
+            self._apply_section_view()
+        self.conn_dock.hide()
+        self.tools_dock.show()
+        self._update_actions()
+
+    def edit_profiles(self):
+        dlg = ProfilesDialog(self)
+        if dlg.exec():
+            self.conn_panel.reload_profiles()
+
+    # ===================================================== vistas de montagem
+    def toggle_explode(self, on=None):
+        on = self.a_explode.isChecked() if on is None or not isinstance(on, bool) else on
+        self.a_explode.setChecked(on)
+        self.viewport.set_explode(0.6 if on else 0.0)
+
+    def toggle_section(self, on=None):
+        on = self.a_section.isChecked() if on is None or not isinstance(on, bool) else on
+        self.a_section.setChecked(on)
+        if on:
+            self._apply_section_view()
+        else:
+            self.viewport.set_section(False)
+            joint = self._joint() if self._conn_joint else None
+            if joint is not None:
+                self.viewport.set_ghost([joint["a"], joint["b"]])
+
+    def _view(self, name):
+        self.viewport.view(name)
+        if self.viewport.section_on:  # o corte de visualização acompanha o ângulo da câmera
+            self._apply_section_view()
+
+    def _apply_section_view(self):
+        """Corta o desenho de frente para a câmera; na tela de encaixes passa pelo centro da junta."""
+        d = np.asarray(self.viewport.plotter.camera.direction, float)
+        joint = self._joint() if self._conn_joint else None
+        if joint is None:
+            self.viewport.set_ghost([])
+            self.viewport.set_section(True, None, d)
+            return
+        n = np.asarray(joint["plano"]["normal"], float)
+        n /= np.linalg.norm(n) or 1.0
+        sec = d - n * (d @ n)  # contém o eixo do encaixe: mostra pino e cavidade de lado
+        if np.linalg.norm(sec) < 0.2:
+            axis = np.eye(3)[int(np.argmin(np.abs(n)))]
+            sec = axis - n * (axis @ n)
+        self.viewport.set_ghost([])  # transparência + corte confunde; mostra sólido
+        self.viewport.set_section(True, joint["plano"]["origem"], sec)
+
     # ============================================================== seleção
     def _on_viewport_click(self, pid):
         mods = QApplication.keyboardModifiers()
@@ -941,6 +1192,10 @@ class MainWindow(QMainWindow):
         if self.confirm_discard():
             self._closed = True
             self._cut_timer.stop()
+            self.conn_panel._timer.stop()
+            self._analysis_cache.clear()
+            from ..connectors.builder import clear_cache
+            clear_cache()
             if self._busy:
                 QApplication.restoreOverrideCursor()
             self.viewport.close()

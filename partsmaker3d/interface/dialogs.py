@@ -7,7 +7,7 @@ import numpy as np
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QButtonGroup, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFileDialog,
-    QFormLayout, QFrame, QGroupBox, QHBoxLayout, QLabel, QLineEdit, QPushButton, QRadioButton,
+    QFormLayout, QFrame, QGroupBox, QHBoxLayout, QLabel, QLineEdit, QMessageBox, QPushButton, QRadioButton,
     QSpinBox, QTextBrowser, QVBoxLayout, QWidget,
 )
 
@@ -375,7 +375,10 @@ class AboutDialog(QDialog):
             "Etapa 1 (Fundação): importação, visualização, análise e correção de malha, "
             "dimensões e escala, projetos e exportação.<br>"
             "Etapa 2 (Cortes): corte por plano nos três eixos e inclinado, com tampas "
-            "fechadas e verificação das peças.<br><br>"
+            "fechadas e verificação das peças.<br>"
+            "Etapa 3 (Encaixes): análise da superfície de contato, sugestão automática, "
+            "perfis de tolerância por material, validação e vistas explodida e em corte.<br>"
+            "<br>"
             "Bibliotecas: PySide6 (LGPL-3.0), VTK e PyVista (BSD-3/MIT), trimesh (MIT), "
             "NumPy e SciPy (BSD-3), NetworkX (BSD-3), lxml (BSD-3), Manifold3D (Apache-2.0)."
         ))
@@ -389,3 +392,124 @@ def separator() -> QFrame:
     f.setFrameShape(QFrame.HLine)
     f.setStyleSheet(f"color: {theme.BORDER}")
     return f
+
+
+class ProfilesDialog(QDialog):
+    """Editar perfis de tolerância e gerar a peça de calibração."""
+
+    COLS = [("name", "Nome"), ("slide_clearance", "Deslizante"), ("press_clearance", "Pressão"),
+            ("depth_clearance", "Fundo"), ("min_wall", "Parede mín."), ("flexible", "Flexível")]
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        from PySide6.QtWidgets import QHeaderView, QTableWidget
+        from ..connectors.tolerance import load_profiles
+        self.setWindowTitle("Perfis de tolerância")
+        self.resize(640, 420)
+        lay = QVBoxLayout(self)
+        lay.addWidget(_headline("Perfis de tolerância (folgas em mm, por lado)"))
+        lay.addWidget(_hint(
+            "Os valores de fábrica são um ponto de partida. Para acertar na sua impressora, gere a peça de "
+            "calibração, imprima, veja qual furo encaixa como você quer e salve um perfil seu com essa folga."))
+        self.table = QTableWidget(0, len(self.COLS))
+        self.table.setHorizontalHeaderLabels([c[1] for c in self.COLS])
+        self.table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
+        self.table.verticalHeader().setVisible(False)
+        lay.addWidget(self.table, 1)
+        row = QHBoxLayout()
+        add = QPushButton("+ Novo perfil")
+        add.clicked.connect(self.add_profile)
+        rem = QPushButton("− Remover")
+        rem.clicked.connect(self.remove_profile)
+        calib = QPushButton(theme.icon("export"), "Gerar peça de calibração…")
+        calib.clicked.connect(self.export_calibration)
+        row.addWidget(add)
+        row.addWidget(rem)
+        row.addStretch(1)
+        row.addWidget(calib)
+        lay.addLayout(row)
+        bb = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Cancel)
+        bb.button(QDialogButtonBox.Save).setText("Salvar")
+        bb.button(QDialogButtonBox.Cancel).setText("Cancelar")
+        bb.accepted.connect(self.save)
+        bb.rejected.connect(self.reject)
+        lay.addWidget(bb)
+        for p in load_profiles():
+            self._add_row(p)
+
+    def _add_row(self, p):
+        from PySide6.QtWidgets import QTableWidgetItem
+        r = self.table.rowCount()
+        self.table.insertRow(r)
+        for c, (key, _label) in enumerate(self.COLS):
+            val = getattr(p, key)
+            if key == "flexible":
+                it = QTableWidgetItem("")
+                it.setFlags(Qt.ItemIsUserCheckable | Qt.ItemIsEnabled)
+                it.setCheckState(Qt.Checked if val else Qt.Unchecked)
+            else:
+                it = QTableWidgetItem(val if isinstance(val, str) else f"{val:.2f}")
+            if p.builtin and key == "name":
+                it.setFlags(it.flags() & ~Qt.ItemIsEditable)
+                it.setToolTip("Perfil de fábrica: os valores podem ser ajustados, o nome não.")
+            it.setData(Qt.UserRole, p.builtin)
+            self.table.setItem(r, c, it)
+
+    def add_profile(self):
+        from ..connectors.tolerance import ToleranceProfile
+        names = {self.table.item(r, 0).text() for r in range(self.table.rowCount())}
+        n = 1
+        while f"Meu perfil {n}" in names:
+            n += 1
+        self._add_row(ToleranceProfile(f"Meu perfil {n}", "PLA", 0.15, 0.05, 0.30, 1.2))
+        self.table.setCurrentCell(self.table.rowCount() - 1, 0)
+
+    def remove_profile(self):
+        r = self.table.currentRow()
+        if r < 0:
+            return
+        if self.table.item(r, 0).data(Qt.UserRole):
+            QMessageBox.information(self, "Perfis", "Perfis de fábrica não podem ser removidos.")
+            return
+        self.table.removeRow(r)
+
+    def profiles(self):
+        from ..connectors.tolerance import BUILTIN, ToleranceProfile
+        builtin = {p.name for p in BUILTIN}
+        out = []
+        for r in range(self.table.rowCount()):
+            def num(c, lo=0.0, hi=5.0):
+                try:
+                    return min(max(float(self.table.item(r, c).text().replace(",", ".")), lo), hi)
+                except ValueError:
+                    return 0.15
+            name = self.table.item(r, 0).text().strip() or f"Perfil {r + 1}"
+            out.append(ToleranceProfile(
+                name, name, num(1, 0, 1), num(2, 0, 1), num(3, 0, 2), num(4, 0.4, 5),
+                flexible=self.table.item(r, 5).checkState() == Qt.Checked, builtin=name in builtin))
+        return out
+
+    def save(self):
+        from ..connectors.tolerance import save_user_profiles
+        save_user_profiles(self.profiles())
+        self.accept()
+
+    def export_calibration(self, folder: str | None = None):
+        from ..connectors.calibration import calibration_pins, calibration_plate
+        if not folder:
+            folder = QFileDialog.getExistingDirectory(self, "Pasta para a peça de calibração")
+        if not folder:
+            return None
+        paths = []
+        for name, mesh in (("calibracao_furos.stl", calibration_plate()), ("calibracao_pinos.stl", calibration_pins())):
+            path = os.path.join(folder, name)
+            mesh.export(path)
+            paths.append(path)
+        if self.isVisible():
+            QMessageBox.information(
+                self, "Peça de calibração",
+                "Arquivos salvos:\n" + "\n".join(paths) +
+                "\n\nImprima as duas peças. Cada furo tem pontinhos embaixo: 1 ponto = 0,05 mm de folga, "
+                "2 pontos = 0,10 mm … 8 pontos = 0,40 mm. O primeiro furo em que o pino entra e sai com a mão "
+                "é a sua folga deslizante; o anterior (entra apertado) é a de pressão.")
+        return paths

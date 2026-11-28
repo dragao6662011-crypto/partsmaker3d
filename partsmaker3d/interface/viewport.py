@@ -62,6 +62,18 @@ class Viewport(QWidget):
         self._cut_colors = ((0.8, 0.8, 0.8), (0.4, 0.6, 0.9))
         self._plane_widget = None
         self._setting_widget = False
+        # vista explodida / em corte / prévia de encaixes (só visual: não altera a geometria)
+        self._centers: dict[str, np.ndarray] = {}
+        self._explode = 0.0
+        self._section = None  # vtkPlane ou None
+        self._section_normal = np.array([0.0, 1.0, 0.0])
+        self._section_origin = None
+        self._ghost: set[str] = set()
+        self._preview_names: list[str] = []
+        self._section_names: list[str] = []
+        self._section_cache: dict[str, tuple] = {}
+        self._part_meshes: dict[str, object] = {}
+        self._visible: dict[str, bool] = {}
 
     # --------------------------------------------------------------- cena
     def _add_lights(self) -> None:
@@ -93,7 +105,14 @@ class Viewport(QWidget):
             actor = self._actors[p.id]
             actor.SetVisibility(bool(p.visible) and p.id != self._cut_part_id)
             self._colors[p.id] = p.color
+            self._part_meshes[p.id] = p.mesh
+            self._visible[p.id] = bool(p.visible)
+            self._centers[p.id] = np.asarray(p.mesh.bounds).mean(axis=0) if len(p.mesh.vertices) else np.zeros(3)
             self._apply_color(p.id)
+        for d in (self._centers, self._part_meshes, self._visible, self._section_cache):
+            for pid in list(d):
+                if pid not in wanted:
+                    d.pop(pid)
         bounds = self._scene_bounds(parts)
         changed = bounds is not None and (self._last_bounds is None or not np.allclose(bounds, self._last_bounds))
         if changed:
@@ -103,6 +122,8 @@ class Viewport(QWidget):
         if bounds is None:
             self._clear_helpers()
             self._last_bounds = None
+        self._apply_explode()
+        self._apply_section()
         if reset_camera and bounds is not None:
             self.view("iso")
         else:
@@ -127,11 +148,14 @@ class Viewport(QWidget):
         else:
             prop.SetColor(*self._colors.get(pid, (0.8, 0.8, 0.8)))
             prop.SetAmbient(0.05)
+        prop.SetOpacity(0.3 if pid in self._ghost else 1.0)
 
     def set_selection(self, ids) -> None:
         self._selected = set(ids)
         for pid in self._actors:
             self._apply_color(pid)
+        if self._section is not None:
+            self._apply_section()
         self.plotter.render()
 
     def _clear_helpers(self) -> None:
@@ -349,6 +373,148 @@ class Viewport(QWidget):
         self._cut_part_id = None
         self._cut_polydata = None
         self._cut_points = None
+        if render:
+            self.plotter.render()
+
+    # ------------------------------------------------- vista explodida
+    def explode_offset(self, pid: str) -> np.ndarray:
+        if self._explode <= 0 or self._last_bounds is None or pid not in self._centers:
+            return np.zeros(3)
+        center = self._last_bounds.mean(axis=0)
+        return (self._centers[pid] - center) * self._explode
+
+    def set_explode(self, factor: float) -> None:
+        """Afasta as peças do centro (0 = montado). Só move o desenho, nunca a malha."""
+        self._explode = max(0.0, float(factor))
+        self._apply_explode()
+        self.plotter.render()
+
+    def _apply_explode(self) -> None:
+        for pid, actor in self._actors.items():
+            actor.SetPosition(*self.explode_offset(pid))
+            sa = self.plotter.actors.get(f"section-{pid}")
+            if sa is not None:
+                sa.SetPosition(*self.explode_offset(pid))
+
+    # ---------------------------------------------------- vista em corte
+    def set_section(self, on: bool, origin=None, normal=None) -> None:
+        """Corta o desenho ao meio para ver o interior (pinos dentro das cavidades)."""
+        if not on:
+            self._section = None
+        else:
+            import vtk
+            self._section = vtk.vtkPlane()
+            if normal is not None:
+                self._section_normal = np.asarray(normal, float) / (np.linalg.norm(normal) or 1.0)
+            self._section_origin = None if origin is None else np.asarray(origin, float)
+        self._apply_section()
+        self.plotter.render()
+
+    @property
+    def section_on(self) -> bool:
+        return self._section is not None
+
+    def _section_plane(self):
+        o = self._section_origin
+        if o is None:
+            o = self._last_bounds.mean(axis=0) if self._last_bounds is not None else np.zeros(3)
+        return np.asarray(o, float), self._section_normal
+
+    def _apply_section(self) -> None:
+        """Vista em corte com tampa: cada peça é cortada de verdade (só para desenhar),
+        então o pino, a cavidade e a folga entre eles aparecem nítidos em cores diferentes.
+        A malha das peças no projeto não muda."""
+        import vtk
+        for name in list(self._section_names):
+            self.plotter.remove_actor(name, render=False)
+        self._section_names = []
+        if self._section is not None:
+            o, n = self._section_plane()
+            self._section.SetOrigin(*o)
+            self._section.SetNormal(*n)
+        for pid, actor in self._actors.items():
+            visible = self._visible.get(pid, True) and pid != self._cut_part_id
+            if self._section is None or not visible:
+                actor.SetVisibility(visible)
+                continue
+            half = self._section_half(pid)
+            if half is None:  # malha que não é sólida: recorta só o desenho
+                actor.SetVisibility(True)
+                actor.GetMapper().RemoveAllClippingPlanes()
+                actor.GetMapper().AddClippingPlane(self._section)
+                continue
+            actor.SetVisibility(False)
+            if len(half.faces) == 0:
+                continue
+            name = f"section-{pid}"
+            color = SELECT_COLOR if pid in self._selected else self._colors.get(pid, (0.8, 0.8, 0.8))
+            sa = self.plotter.add_mesh(to_polydata(half), color=color, specular=0.2, name=name, pickable=False,
+                                       render=False, reset_camera=False)
+            sa.SetPosition(*self.explode_offset(pid))
+            self._section_names.append(name)
+        for pid, actor in self._actors.items():
+            if self._section is None:
+                actor.GetMapper().RemoveAllClippingPlanes()
+        for name in self._preview_names:  # prévia (ainda não aplicada): recorte simples do desenho
+            actor = self.plotter.actors.get(name)
+            if actor is None:
+                continue
+            actor.GetMapper().RemoveAllClippingPlanes()
+            if self._section is not None:
+                actor.GetMapper().AddClippingPlane(self._section)
+        del vtk
+
+    def _section_half(self, pid):
+        mesh = self._part_meshes.get(pid)
+        if mesh is None:
+            return None
+        o, n = self._section_plane()
+        key = (tuple(np.round(o, 6)), tuple(np.round(n, 6)))
+        hit = self._section_cache.get(pid)
+        if hit is not None and hit[0] is mesh and hit[1] == key:
+            return hit[2]
+        try:
+            from ..connectors.shapes import to_manifold, to_trimesh
+            m = to_manifold(mesh)
+            if m.status().name != "NoError" or m.is_empty():
+                half = None
+            else:
+                half = to_trimesh(m.trim_by_plane(tuple(float(x) for x in n), float(np.dot(n, o))))
+        except Exception as exc:  # noqa: BLE001
+            log.debug("vista em corte sem tampa para %s: %s", pid, exc)
+            half = None
+        self._section_cache[pid] = (mesh, key, half)
+        return half
+
+    # ------------------------------------------------ prévia de encaixes
+    def set_ghost(self, ids) -> None:
+        """Deixa estas peças semitransparentes (para ver os encaixes por dentro)."""
+        self._ghost = set(ids)
+        for pid in self._actors:
+            self._apply_color(pid)
+        self.plotter.render()
+
+    def show_connector_preview(self, pins, cavities, pin_part=None, cav_part=None) -> None:
+        self.clear_connector_preview(render=False)
+        for i, m in enumerate(pins):
+            name = f"conn-pin-{i}"
+            a = self.plotter.add_mesh(to_polydata(m), color="#ff9a3c", specular=0.3, name=name, pickable=False,
+                                      render=False, reset_camera=False)
+            a.SetPosition(*self.explode_offset(pin_part))
+            self._preview_names.append(name)
+        for i, m in enumerate(cavities):
+            name = f"conn-cav-{i}"
+            a = self.plotter.add_mesh(to_polydata(m), color="#38c6e8", opacity=0.45, name=name, pickable=False,
+                                      render=False, reset_camera=False)
+            a.SetPosition(*self.explode_offset(cav_part))
+            self._preview_names.append(name)
+        self._apply_section()
+        self.plotter.render()
+
+    def clear_connector_preview(self, render: bool = True) -> None:
+        for name in self._preview_names:
+            self.plotter.remove_actor(name, render=False)
+        self._preview_names = []
         if render:
             self.plotter.render()
 

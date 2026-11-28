@@ -6,7 +6,7 @@ para o fatiador, sem precisar dominar Blender ou modelagem.
 
 ![Janela principal](docs/img/janela_principal.png)
 
-**Versão atual: 0.2.0 (Etapa 2 - Cortes).** Veja o plano completo em
+**Versão atual: 0.3.0 (Etapa 3 - Encaixes).** Veja o plano completo em
 [docs/ARQUITETURA.md](docs/ARQUITETURA.md).
 
 ## O que já funciona
@@ -50,8 +50,46 @@ para o fatiador, sem precisar dominar Blender ou modelagem.
 * Peças com buracos não podem ser cortadas com segurança: o programa oferece corrigir a malha antes.
 * O corte entra no histórico (Ctrl+Z desfaz) e fica registrado no projeto.
 
-Corte por seleção, encaixes e Modo Funko aparecem na barra lateral desativados, com a etapa em que
-serão entregues.
+### Encaixes (Etapa 3)
+
+![Encaixes](docs/img/encaixes_sugestao.png)
+
+Depois de cortar, clique em **Criar encaixes** (atalho **J**). Nada muda no projeto antes de **Aplicar**.
+
+1. **Analisar**: o programa mede a superfície de contato entre as duas peças (área, formato,
+   maior círculo que cabe, inclinação) e quanta profundidade há em cada lado.
+2. **Escolher**: aparecem sugestões já dimensionadas para caber (★ = recomendada). Contato
+   redondo (pescoço) recebe pino com chave antirrotação ou dois pinos; contato alongado recebe pino
+   retangular; corte que pega duas regiões (as duas pernas) recebe um encaixe em cada. Também há
+   pino cilíndrico, cônico e ímãs (furos para ímãs de neodímio). Se nada cabe com segurança, o
+   programa avisa e não propõe nada que enfraqueça a peça.
+3. **Ajustar** (opcional): tipo, em qual peça fica o pino, material/perfil, folga, parede mínima,
+   e o tamanho e posição de cada encaixe na tabela. A prévia mostra o pino em laranja e a cavidade em azul.
+4. **Gerar e validar**: o pino é unido a uma peça e a cavidade (com a folga) é subtraída da outra. A
+   validação confere: pino na peça certa, cavidade subtraída, sem interferência, folga correta,
+   não fura a superfície externa, parede mínima respeitada, encaixes sem colisão entre si, peças
+   montam na direção certa e continuam fechadas. Só com tudo aprovado o botão **Aplicar** libera.
+5. **Trocar depois**: volte em Criar encaixes e escolha outro tipo; o corte não precisa ser refeito.
+   "Remover encaixes" devolve as peças ao corte original. Tudo entra no Desfazer.
+
+**Perfis de tolerância** (botão Perfis… ou menu Ferramentas): PLA, PETG, ABS/ASA, TPU e Resina, com
+folga deslizante, folga de pressão, folga de fundo e parede mínima. Dá para criar perfis próprios. TPU
+nunca recebe ajuste de pressão automático. **Gerar peça de calibração** exporta uma placa com 8 furos
+(folgas de 0,05 a 0,40 mm, marcadas com pontinhos) e uma barra de pinos: imprima, veja qual furo
+encaixa do jeito que você quer e salve essa folga no seu perfil.
+
+**Vistas de montagem** (só desenho, não mudam as peças):
+**Explodir** (X) afasta as peças para ver como encaixam; **Ver por dentro** (V) corta o desenho ao meio
+de frente para a câmera e mostra o pino dentro da cavidade, com a folga.
+
+| Vista em corte | Vista explodida |
+|---|---|
+| ![Vista em corte](docs/img/encaixes_vista_corte.png) | ![Vista explodida](docs/img/encaixes_explodida.png) |
+
+Mover ou girar as peças juntas leva os encaixes junto. Mudar a escala transforma os encaixes em
+geometria fixa (a folga mudaria de tamanho), e o programa deixa de tratá-los como editáveis.
+
+Corte por seleção e Modo Funko aparecem na barra lateral desativados até a Etapa 4.
 
 ## Como executar no Windows 10/11
 
@@ -85,6 +123,7 @@ Experimente com os exemplos em `assets/samples/`:
 | Desfazer / Refazer | Ctrl+Z / Ctrl+Y |
 | Analisar / Corrigir malha | Ctrl+M / Ctrl+R |
 | Corte por plano / Cortar / Cancelar | C / Enter / Esc |
+| Criar encaixes / Explodir / Ver por dentro | J / X / V |
 | Vistas frente / lateral / topo / iso | 1 / 3 / 7 / 0 |
 | Enquadrar / Arestas / Mesa / Medidas | F / W / G / R |
 | Renomear / Ocultar / Mostrar todas / Excluir | F2 / H / Alt+H / Del |

@@ -107,6 +107,13 @@ partsmaker3d/                 (raiz do repositório)
 │   ├── cutting/
 │   │   ├── component_detection.py  componentes desconectados
 │   │   └── plane_cut.py      corte por plano (Manifold3D), validação, seção do corte
+│   ├── connectors/
+│   │   ├── tolerance.py      perfis de tolerância por material
+│   │   ├── contact.py        análise da superfície de contato (FASE 1)
+│   │   ├── suggest.py        sugestão de tipo, tamanho e posição (FASE 2)
+│   │   ├── shapes.py         sólidos de pino, cavidade e ímã
+│   │   ├── builder.py        booleanas e validação (FASES 3 e 4)
+│   │   └── calibration.py    peça de calibração de folgas
 │   ├── project/
 │   │   ├── document.py       documento aberto
 │   │   ├── history_manager.py desfazer/refazer
@@ -117,6 +124,7 @@ partsmaker3d/                 (raiz do repositório)
 │       ├── viewport.py       visualizador 3D
 │       ├── panels.py         ferramentas, peças, malha, histórico
 │       ├── cut_panel.py      controles do corte por plano
+│       ├── connector_panel.py tela de encaixes
 │       ├── dialogs.py        assistente de importação, correção, tamanho, exportação
 │       ├── workers.py        tarefas em segundo plano
 │       └── theme.py          tema escuro e ícones
@@ -127,7 +135,7 @@ partsmaker3d/                 (raiz do repositório)
 └── docs/ARQUITETURA.md
 ```
 
-Pastas previstas nas próximas etapas: `cutting/region_selection.py`, `connectors/` (Etapa 3),
+Pastas previstas nas próximas etapas: `cutting/region_selection.py`,
 `funko/` (Etapa 4), `assembly/` (Etapas 3-4).
 
 ## 6. Formato de projeto (.pm3d)
@@ -152,7 +160,7 @@ Projeto_Funko/
 |---|---|---|
 | **1. Fundação** (feita) | Interface, visualizador, importação STL/OBJ/GLB/glTF/PLY/3MF, dimensões e escala, análise e correção na importação, salvar/abrir projeto, exportação com checagem final, componentes desconectados, desfazer/refazer | Importar um personagem real e visualizá-lo corretamente |
 | **2. Cortes** (feita) | Plano de corte interativo (mover, girar, inclinar, inverter, prévia), corte nos 3 eixos e inclinado com Manifold3D, tampas fechadas, validação das duas peças | Cortar a cabeça e obter duas malhas independentes e válidas |
-| **3. Encaixes** | Pino cilíndrico/retangular/cônico, cavidade subtraída de verdade, perfis de tolerância (PLA/PETG calibráveis), posicionamento manual e automático. Base para o módulo de encaixes adaptativos (análise da superfície de contato, seleção automática do tipo) | Imprimir cabeça e corpo e montar |
+| **3. Encaixes** (feita) | Pino cilíndrico/retangular/cônico, cavidade subtraída de verdade, perfis de tolerância (PLA/PETG calibráveis), posicionamento manual e automático. Base para o módulo de encaixes adaptativos (análise da superfície de contato, seleção automática do tipo) | Imprimir cabeça e corpo e montar |
 | **4. Modo Funko** | Corte por seleção de regiões (pincel, expandir, reduzir, inverter), sugestão de cortes (pescoço, ombros, quadril) por regras geométricas (seções mais finas), planos coloridos que o usuário arrasta/gira/apaga, aprovação antes de cortar | Preparar um Funko completo |
 | **5. Automação** | Reconhecimento assistido, sugestões inteligentes; IA opcional e sempre com aprovação | - |
 | **6. Finalização** | Reparos avançados, exportação em lote, desempenho, instalador Windows (PyInstaller) | - |
@@ -171,3 +179,38 @@ Projeto_Funko/
 5. Malha aberta não é cortada: o usuário é convidado a corrigir antes (corrigir e cortar em um clique).
 6. Se o plano passa por mais de uma região (por exemplo, pescoço e braços), a parte fica com
    pedaços soltos e o programa avisa; "Separar componentes" transforma cada pedaço em peça.
+
+## 9. Etapa 3: como os encaixes funcionam
+
+Encaixes são **modificadores não destrutivos**. Cada corte cria uma *junta*
+(`{"id", "a", "b", "plano", "encaixe"}`) no `DocState`. Quando uma junta recebe
+encaixes, as duas peças guardam a `base_mesh` (a peça como saiu do corte) e a malha
+final é sempre recalculada como `base ∪ pinos − cavidades` de todas as juntas da peça.
+Por isso trocar o tipo não exige refazer o corte, e remover devolve a peça exata.
+
+Módulos (`partsmaker3d/connectors/`):
+
+* `tolerance.py`: perfis (PLA, PETG, ABS/ASA, TPU, Resina + perfis do usuário em
+  `%APPDATA%/PartsMaker3D/perfis_tolerancia.json`).
+* `contact.py` (FASE 1): fatia as duas peças a ±0,02 mm do plano com `Manifold.slice`,
+  intersecta as seções (só o que encosta dos dois lados), separa em regiões e mede área,
+  maior círculo inscrito (busca binária com `offset`), eixos principais, convexidade e
+  inclinação. `depth_available` mede a profundidade útil dentro de cada peça.
+* `suggest.py` (FASE 2): escolhe tipo, tamanho e posição pelas regras do módulo adaptativo
+  (cabe com folga + parede mínima, antirrotação em contato redondo, um encaixe por região,
+  sem pressão em material flexível). Se nada cabe, devolve uma explicação e nenhuma sugestão.
+* `shapes.py`: sólidos no referencial local da junta (plano em z = 0, +z para a peça "a"):
+  pino cilíndrico com chanfro, cônico, com chave (lado chato), retangular e bolsos para ímã;
+  a cavidade é o mesmo sólido crescido pela folga radial e de fundo.
+* `builder.py` (FASES 3 e 4): faz as booleanas com Manifold3D e valida (pino na peça certa,
+  cavidade subtraída, sem interferência, folga, superfície externa e parede mínima,
+  colisão entre encaixes, direção de montagem, peças fechadas). `apply_connectors` só aceita
+  um resultado aprovado.
+* `calibration.py`: peça de calibração de folgas.
+
+Transformações rígidas das duas peças movem junto o plano da junta. Escala e reparo
+"assam" os encaixes na malha e removem a junta, porque a folga não pode ser escalada.
+
+Vistas: **explodida** desloca só os atores do VTK a partir do centro da cena;
+**em corte** corta cada peça com `trim_by_plane` apenas para desenhar (com tampa),
+de frente para a câmera e passando pelo centro da junta na tela de encaixes.

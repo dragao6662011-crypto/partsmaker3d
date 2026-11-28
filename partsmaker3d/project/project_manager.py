@@ -54,6 +54,8 @@ def save_project(doc: Document, path: str) -> str:
     manifest["formato_projeto"] = FORMAT_VERSION
     for entry, part in zip(manifest["pecas"], doc.parts):
         entry["malha"] = f"malhas/{part.id}.npz"
+        if part.base_mesh is not None:
+            entry["malha_base"] = f"malhas_base/{part.id}.npz"
     manifest["original"]["armazenado"] = (
         f"original/{doc.original.filename}" if doc.original.data and doc.original.filename else None
     )
@@ -68,6 +70,10 @@ def save_project(doc: Document, path: str) -> str:
                         compress_type=zipfile.ZIP_DEFLATED)
         for part in doc.parts:
             zf.writestr(f"malhas/{part.id}.npz", _mesh_bytes(part.mesh), compress_type=zipfile.ZIP_STORED)
+        for part in doc.parts:
+            if part.base_mesh is not None:
+                zf.writestr(f"malhas_base/{part.id}.npz", _mesh_bytes(part.base_mesh),
+                            compress_type=zipfile.ZIP_STORED)
         for part in doc.original_parts:
             zf.writestr(f"original_malhas/{part.id}.npz", _mesh_bytes(part.mesh),
                         compress_type=zipfile.ZIP_STORED)
@@ -104,7 +110,6 @@ def open_project(path: str) -> Document:
         doc.original.file_unit = Unit.parse(units.get("arquivo_original", "mm"))
         if orig.get("armazenado"):
             doc.original.data = zf.read(orig["armazenado"])
-        doc.connectors = manifest.get("encaixes", [])
         doc.tolerances = manifest.get("tolerancias", doc.tolerances)
         doc.operations = manifest.get("historico", [])
 
@@ -116,6 +121,7 @@ def open_project(path: str) -> Document:
                 color=tuple(entry.get("cor", (0.8, 0.8, 0.82))),
                 visible=bool(entry.get("visivel", True)),
                 source=entry.get("origem", "projeto"), id=entry["id"],
+                base_mesh=_mesh_from_bytes(zf.read(entry["malha_base"])) if entry.get("malha_base") else None,
             ))
         originals = []
         for entry in manifest.get("original_malhas", []):
@@ -123,7 +129,8 @@ def open_project(path: str) -> Document:
                                   mesh=_mesh_from_bytes(zf.read(entry["malha"])),
                                   source="original", id=entry["id"]))
     doc.original_parts = tuple(originals)
-    doc.history.reset(doc.state.with_parts(parts).with_cuts(manifest.get("cortes", [])), "Projeto aberto")
+    state = doc.state.with_parts(parts).with_cuts(manifest.get("cortes", [])).with_joints(manifest.get("juntas", []))
+    doc.history.reset(state, "Projeto aberto")
     doc.dirty = False
     log.info("Projeto aberto: %s (%d peças)", path, len(parts))
     return doc
