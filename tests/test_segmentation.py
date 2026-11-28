@@ -236,3 +236,34 @@ def test_contour_tool_straight_cut():
     _, head = p.tree.query([8, 0, 62])
     faces, msg, _ = p.fill_planes(top, None, int(head))  # o lado grande: recusado
     assert not len(faces) and msg
+
+
+def test_contour_fixed_horizontal_direction():
+    """Contorno com direção fixa (horizontal, padrão da tela): previsível e sempre fecha o anel,
+    mesmo quando o plano passa exatamente por vértices da malha."""
+    from partsmaker3d.segmentation.labels import PartLabel, Segmentation, paint_mesh
+    leg = mt._capsule(5, 40, (0, 0, 25))
+    leg2 = mt._capsule(5, 40, (16, 0, 25))
+    body = mt._ellipsoid((22, 10, 12), (8, 0, 50))
+    m = paint_mesh(mt.union([leg, leg2, body]))
+    seg = Segmentation(np.zeros(len(m.faces), np.int32), [PartLabel("A", (1, 0, 0)), PartLabel("B", (0, 1, 0))])
+    p = Painter(m, seg)
+    up = np.array([0.0, 0, 1])
+
+    def at(pt, axis):
+        _, f = p.tree.query(pt)
+        return p.plane_ring(int(f), np.asarray(pt, float), 2.0, axis, True)
+
+    # plano exatamente na altura de um vértice da perna
+    vz = m.vertices[(np.abs(m.vertices[:, 0]) < 6) & (m.vertices[:, 2] > 15) & (m.vertices[:, 2] < 25)][0, 2]
+    a = at([5.0, 0, vz], up)
+    b = at([5.0, 0, 10.0], up)
+    assert a is not None and b is not None
+    assert np.ptp(a.segments[:, :, 2]) < 1e-3 and a.segments[:, :, 0].max() < 6
+    faces, msg, planes = p.fill_planes(a, b)
+    zc = m.triangles_center[faces][:, 2]
+    assert len(faces) and not msg and zc.min() > 9.5 and zc.max() < vz + 0.5
+    # inclinada: a linha continua reta, só que torta
+    t = np.array([0.0, np.sin(0.3), np.cos(0.3)])
+    c = at([5.0, 0, 15.0], t)
+    assert c is not None and np.abs((c.segments.reshape(-1, 3) - c.origin) @ t).max() < 1e-6

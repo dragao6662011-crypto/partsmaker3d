@@ -4,7 +4,7 @@ from __future__ import annotations
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QColor, QIcon, QKeySequence, QPixmap, QShortcut
 from PySide6.QtWidgets import (
-    QButtonGroup, QCheckBox, QColorDialog, QFormLayout, QGridLayout, QHBoxLayout, QLabel, QListWidget,
+    QButtonGroup, QCheckBox, QColorDialog, QComboBox, QFormLayout, QGridLayout, QHBoxLayout, QLabel, QListWidget,
     QListWidgetItem, QPushButton, QScrollArea, QSlider, QVBoxLayout, QWidget,
 )
 
@@ -112,6 +112,35 @@ class SegmentPanel(QWidget):
                                     "quer pintar; pinta tudo até a ponta")
         self.contour_tip.setVisible(False)
         lay.addWidget(self.contour_tip)
+        # direção da linha do Contorno: previsível (horizontal) por padrão
+        self.contour_box = QWidget()
+        cform = QFormLayout(self.contour_box)
+        cform.setContentsMargins(0, 0, 0, 0)
+        self.contour_dir = QComboBox()
+        self.contour_dir.addItem("Horizontal (reta, nível do chão)", "horizontal")
+        self.contour_dir.addItem("Vertical (de frente para você)", "vertical")
+        self.contour_dir.addItem("Automática (atravessa a peça)", "auto")
+        self.contour_dir.setToolTip("Para onde a linha do contorno aponta. Horizontal serve para pernas, "
+                                    "botas, vaso, pescoço; Automática tenta ficar atravessada na peça (braço inclinado)")
+        cform.addRow("Linha:", self.contour_dir)
+        self.contour_tilt = QSlider(Qt.Horizontal)
+        self.contour_tilt.setRange(-80, 80)
+        self.contour_tilt.setValue(0)
+        self.contour_tilt.setToolTip("Inclina a linha na tela (teclas [ e ] também inclinam)")
+        self.contour_tilt_label = QLabel("0°")
+        self.contour_tilt.valueChanged.connect(lambda v: self.contour_tilt_label.setText(f"{v}°"))
+        trow = QHBoxLayout()
+        trow.setContentsMargins(0, 0, 0, 0)
+        trow.addWidget(self.contour_tilt, 1)
+        trow.addWidget(self.contour_tilt_label)
+        tw = QWidget()
+        tw.setLayout(trow)
+        cform.addRow("Inclinar:", tw)
+        self.contour_msg = QLabel()
+        self.contour_msg.setWordWrap(True)
+        cform.addRow(self.contour_msg)
+        self.contour_box.setVisible(False)
+        lay.addWidget(self.contour_box)
         self.erase = QCheckBox("Apagar (a área volta para a parte vizinha)")
         self.erase.setToolTip("Com qualquer ferramenta: em vez de pintar com a cor escolhida, apaga")
         lay.addWidget(self.erase)
@@ -210,6 +239,10 @@ class SegmentPanel(QWidget):
         self._loading = False
         self.parts.setCurrentRow(min(max(cur, 0), len(parts) - 1) if parts else -1)
 
+    def set_contour_msg(self, text: str, warn: bool = False):
+        color = theme.WARN if warn else theme.OK
+        self.contour_msg.setText(f"<span style='color:{color}'>{'⚠ ' if warn else ''}{text}</span>")
+
     def set_notes(self, notes):
         html = "<br>".join(f"<span style='color:{theme.WARN}'>⚠ {n}</span>" for n in notes)
         self.notes.setText(html)
@@ -237,6 +270,7 @@ class SegmentPanel(QWidget):
 
     def _emit_tool(self, *_):
         self.contour_tip.setVisible(self.tool() == "contorno")
+        self.contour_box.setVisible(self.tool() == "contorno")
         r = self.radius_mm()
         self.size_label.setText(f"{r:.1f} mm")
         self.tool_changed.emit(self.tool(), r)

@@ -53,10 +53,19 @@ def main():
     print(f"corte numa direção nova: {(time.perf_counter() - t) * 1000:.0f} ms ({'ok' if r1 else 'sem anel'})")
     if r1 is not None:
         ts = []
+        calls = {"n": 0}
+        orig_axis = p._best_axis
+
+        def counted(*a, **k):
+            calls["n"] += 1
+            return orig_axis(*a, **k)
+        p._best_axis = counted
         for g in front[:: max(1, len(front) // 15)][:15]:
             t = time.perf_counter()
             p.plane_ring(int(g), c[g], win.seg_panel.radius_mm(), r1.axis)
             ts.append((time.perf_counter() - t) * 1000)
+        p._best_axis = orig_axis
+        print(f"   (direção recalculada {calls['n']} de {len(ts)} vezes; tempos ms: {np.round(ts).astype(int).tolist()})")
         print(f"corte deslizando (mesma direção): média {np.mean(ts):.0f} ms, máx {np.max(ts):.0f} ms")
     # passa o mouse por 6 s com a tela desenhando de verdade e mede as paradas da tela
     win.seg_panel.set_tool("contorno")

@@ -247,7 +247,11 @@ pincel → corte seguindo as cores. Módulos em `partsmaker3d/segmentation/`:
   Cada pedaço vai para a cor que mais aparece nele (as tampas do corte não votam). Fronteiras que
   não envolvem uma ligação (mancha pintada na superfície) são ignoradas com aviso; partes que
   continuam ligadas por outro ponto também geram aviso, e o usuário decide se separa assim mesmo.
-* `brush.py` / **Contorno** (`Painter.plane_ring` e `fill_planes`): corte reto. (1) A direção da parte
+* `brush.py` / **Contorno** (`Painter.plane_ring` e `fill_planes`): corte reto. Por padrão a direção
+  vem da tela (`MainWindow._contour_axis`: horizontal = normal Z; vertical = direita da câmera; a
+  inclinação gira essa normal em torno da direção da visão) e `plane_ring(..., fixed=True)` só fatia.
+  Se um vértice cai exatamente no plano, o plano é deslocado um fio para o anel não quebrar.
+  No modo Automática: (1) a direção da parte
   no ponto é a do corte plano fechado mais curto que passa por ele (3 a 7 palpites a partir das normais
   em volta do ponto, perpendiculares à normal da superfície ali, refinados pelas normais do próprio
   corte). (2) O anel é só o componente das faces cortadas pelo plano que contém o ponto (não o modelo

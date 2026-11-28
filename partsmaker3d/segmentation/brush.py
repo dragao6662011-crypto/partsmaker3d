@@ -147,17 +147,27 @@ class Painter:
             self._F = np.asarray(m.faces, np.int64)
             self._area = np.asarray(m.area_faces, float)
             self._diag = float(np.linalg.norm(m.extents))
+            F = self._F
+            nf, nv = len(F), len(self._V)
+            # vértice -> faces (para achar só as faces perto de um plano, sem olhar a malha toda)
+            self._vf = coo_matrix((np.ones(3 * nf, np.int8), (F.ravel(), np.repeat(np.arange(nf), 3))),
+                                  shape=(nv, nf)).tocsr()
+            e = self._V[F[:, [1, 2, 0]]] - self._V[F]
+            self._emax = float(np.sqrt((e ** 2).sum(axis=2)).max()) * 1.001
 
     # ------------------------------------------------------------ contorno (corte reto)
-    def plane_ring(self, face: int, point, width: float, axis=None) -> Ring | None:
-        """Anel do corte reto pelo ponto, perpendicular à parte (perna, bota, braço...).
+    def plane_ring(self, face: int, point, width: float, axis=None, fixed: bool = False) -> Ring | None:
+        """Anel do corte reto pelo ponto.
 
-        ``axis``: direção já conhecida (do anel anterior, ao deslizar o mouse); se não servir
-        aqui, procura de novo. Só a direção nova é um pouco mais cara.
+        ``fixed``: usa exatamente ``axis`` como normal do plano (linha horizontal ou inclinada
+        pelo usuário). Sem ``fixed``, o plano fica perpendicular à parte; ``axis`` é só um palpite
+        (do anel anterior, ao deslizar o mouse) e, se não servir aqui, procura de novo.
         """
         self._arrays()
         p = np.asarray(point, float)
         width = max(float(width), 0.012 * self._diag)
+        if fixed and axis is not None:
+            return self._section(int(face), p, np.asarray(axis, float))
         if axis is not None:
             ring = self._section(int(face), p, np.asarray(axis, float))
             if ring is not None and self._local(ring, p):
@@ -171,29 +181,34 @@ class Painter:
     def _local(self, ring: Ring, p) -> bool:
         # um anel que dá a volta no modelo inteiro não é "aquela parte"
         ext = np.ptp(ring.segments.reshape(-1, 3), axis=0)
-        return float(np.linalg.norm(ext)) < 0.7 * self._diag
+        return float(np.linalg.norm(ext)) < 0.9 * self._diag
 
-    def _section(self, face: int, p: np.ndarray, axis: np.ndarray) -> Ring | None:
+    def _ring_faces(self, face: int, p: np.ndarray, axis: np.ndarray):
+        """Faces que o plano (ponto p, normal axis) atravessa, só o anel que contém ``face``.
+
+        Só olha os vértices a menos de uma aresta do plano (as faces cortadas sempre têm um),
+        então custa pouco mesmo em malhas de milhões de triângulos.
+        """
         V, F = self._V, self._F
-        axis = axis / np.linalg.norm(axis)
-        # Para uma direção fixa, a projeção de cada face no eixo (mín./máx.) é calculada uma vez;
-        # depois, achar as faces que o plano corta é só uma comparação (ao deslizar o mouse,
-        # a direção é a mesma e cada anel sai em poucos milissegundos).
-        cache = getattr(self, "_proj", None)
-        if cache is None or float(cache[0] @ axis) < 1 - 1e-9:
-            pv = V @ axis
-            fp = pv[F]
-            cache = self._proj = (axis.copy(), fp.min(axis=1), fp.max(axis=1))
-        _ax, fmin, fmax = cache
-        o = float(p @ axis)
-        crossed = np.nonzero((fmin < o) & (fmax > o))[0]
+        pv = V @ axis - float(p @ axis)
+        near = np.nonzero(np.abs(pv) <= self._emax)[0]
+        eps = 1e-7 * self._diag
+        if len(near) and np.abs(pv[near]).min() < eps:
+            # um vértice bem em cima do plano quebraria o anel: desloca o plano um fio
+            p = p + axis * (2 * eps)
+            pv = pv - 2 * eps
+        cand = np.unique(self._vf[near].indices)
+        dv = pv[F[cand]]
+        crossed = cand[(dv.min(axis=1) < 0) & (dv.max(axis=1) > 0)]
         crossed = np.unique(np.r_[crossed, face])
         sub = self.csr[crossed][:, crossed]
         _, comp = connected_components(sub, directed=False)
         k = int(np.searchsorted(crossed, face))
-        ring = crossed[comp == comp[k]]
-        # a linha reta dentro de cada face: liga os dois pontos onde o plano corta as arestas
-        tri = V[F[ring]]
+        return crossed[comp == comp[k]], p
+
+    def _segments(self, ring: np.ndarray, p: np.ndarray, axis: np.ndarray):
+        """A linha reta dentro de cada face do anel: liga os dois pontos onde o plano corta as arestas."""
+        tri = self._V[self._F[ring]]
         dd = (tri - p) @ axis
         pts = []
         for e0, e1 in ((0, 1), (1, 2), (2, 0)):
@@ -204,73 +219,54 @@ class Painter:
         pts = np.stack(pts, axis=1)
         good = ~np.isnan(pts[:, :, 0])
         two = good.sum(axis=1) == 2
-        if two.sum() < 3:
+        return pts[two][good[two]].reshape(-1, 2, 3), two
+
+    def _section(self, face: int, p: np.ndarray, axis: np.ndarray) -> Ring | None:
+        axis = axis / np.linalg.norm(axis)
+        ring, p = self._ring_faces(face, p, axis)
+        segs, two = self._segments(ring, p, axis)
+        if len(segs) < 3:
             return None
-        segs = pts[two][good[two]].reshape(-1, 2, 3)
         r = Ring(p, axis, ring, segs)
         r.seg_faces = ring[two]
         return r
 
-    def _best_axis(self, face: int, p: np.ndarray, width: float):  # noqa: C901
-        """Direção da parte no ponto (o "eixo" da perna, da bota...).
+    def _best_axis(self, face: int, p: np.ndarray, width: float):
+        """Direção da parte no ponto (o "eixo" da perna, da bota, do vaso...).
 
-        Numa parte "cilíndrica", o corte reto fechado mais curto que passa pelo ponto é o
-        transversal, e as normais das faces desse corte ficam todas perpendiculares ao eixo.
-        Parte de 3 palpites (as direções principais das normais em volta do ponto), refina
-        cada um pelas normais do corte e fica com o corte fechado mais curto. Poucas
-        avaliações, só na vizinhança do ponto: rápido mesmo em malhas grandes.
+        Numa parte "cilíndrica", o corte reto mais curto que passa pelo ponto e atravessa a
+        superfície é o transversal, e as normais das faces desse corte ficam perpendiculares ao
+        eixo. Parte de alguns palpites perpendiculares à normal da superfície no ponto, refina
+        cada um pelas normais do próprio corte e fica com o corte mais curto. Cada avaliação só
+        olha as faces perto do plano, então funciona em peças de qualquer tamanho.
         """
         self._arrays()
-        v, F, diag = self._V, self._F, self._diag
-        radius = max(8.0 * width, 0.2 * diag)
-        crop = np.asarray(self.tree.query_ball_point(p, r=radius), np.int64)
-        while len(crop) > 120_000 and radius > 4 * width:
-            radius *= 0.75
-            crop = np.asarray(self.tree.query_ball_point(p, r=radius), np.int64)
-        crop = np.unique(np.r_[crop, face])
-        n = len(self.centers)
-        inside = np.zeros(n, bool)
-        inside[crop] = True
-        local = -np.ones(n, np.int64)
-        local[crop] = np.arange(len(crop))
-        a = self.adj[inside[self.adj[:, 0]] & inside[self.adj[:, 1]]]
-        la, lb = local[a[:, 0]], local[a[:, 1]]
-        edge_faces = np.linalg.norm(self.centers[crop] - p, axis=1) > 0.92 * radius
-        fv = v[F[crop]] - p  # (k, 3, 3)
-        nrm = self.normals[crop]
-        w = self._area[crop]
-        f0 = int(local[face])
-        k = len(crop)
+        diag = self._diag
+        near = np.asarray(self.tree.query_ball_point(p, r=max(2.0 * width, 1e-9)), np.int64)
+        if len(near) < 6:
+            near = np.asarray(self.tree.query(p, k=min(64, len(self.centers)))[1], np.int64)
+        nn = self.normals[near]
+        w = self._area[near]
+        n0 = (nn * w[:, None]).sum(axis=0)
+        n0 = n0 / max(np.linalg.norm(n0), 1e-12)
 
         def ring(dvec):
-            d = fv @ dvec  # (k, 3)
-            crossed = (d.min(axis=1) < 0) & (d.max(axis=1) > 0)
-            crossed[f0] = True
-            mask = crossed[la] & crossed[lb]
-            g = coo_matrix((np.ones(int(mask.sum())), (la[mask], lb[mask])), shape=(k, k))
-            _, comp = connected_components(g, directed=False)
-            r = comp == comp[f0]
-            if (r & edge_faces).any() or r.sum() < 6:
-                return np.inf, None  # não fecha dentro da vizinhança
-            return float(w[r].sum()), r  # área das faces cortadas ~ comprimento do corte
+            r, q = self._ring_faces(face, p, dvec)
+            segs, _two = self._segments(r, q, dvec)
+            if len(segs) < 3:
+                return np.inf, None
+            pts = segs.reshape(-1, 3)
+            if float(np.linalg.norm(np.ptp(pts, axis=0))) > 0.95 * diag:
+                return np.inf, None  # dá a volta no modelo inteiro: não é "esta parte"
+            return float(np.linalg.norm(segs[:, 0] - segs[:, 1], axis=1).sum()), r
 
-        def from_normals(mask):
-            nn = nrm[mask]
-            cov = (nn * w[mask, None]).T @ nn
-            return np.linalg.eigh(cov)[1][:, 0]
+        def from_normals(r):
+            nr = self.normals[r]
+            wr = self._area[r]
+            return np.linalg.eigh((nr * wr[:, None]).T @ nr)[1][:, 0]
 
-        near = np.linalg.norm(self.centers[crop] - p, axis=1) <= max(2.0 * width, 1e-9)
-        if near.sum() < 6:
-            near = np.argsort(np.linalg.norm(self.centers[crop] - p, axis=1))[:64]
-            nm = np.zeros(k, bool)
-            nm[near] = True
-            near = nm
-        nn = nrm[near]
-        # o corte tem de atravessar a superfície no ponto: o eixo fica perpendicular à normal dali
-        n0 = (nn * w[near, None]).sum(axis=0)
-        n0 = n0 / max(np.linalg.norm(n0), 1e-12)
         guesses = []
-        for gdir in np.linalg.eigh((nn * w[near, None]).T @ nn)[1].T:
+        for gdir in np.linalg.eigh((nn * w[:, None]).T @ nn)[1].T:
             gdir = gdir - (gdir @ n0) * n0
             if np.linalg.norm(gdir) > 0.3:
                 guesses.append(gdir / np.linalg.norm(gdir))
@@ -279,8 +275,7 @@ class Painter:
         t2 = np.cross(n0, t1)
         guesses += [t1, t2, (t1 + t2) / np.sqrt(2), (t1 - t2) / np.sqrt(2)]
         best, best_len = None, np.inf
-        for gdir in guesses:
-            dvec = gdir / np.linalg.norm(gdir)
+        for dvec in guesses:
             ln, r = ring(dvec)
             for _ in range(3):  # refina pelo eixo das normais do próprio corte
                 if r is None:
@@ -295,17 +290,6 @@ class Painter:
                 dvec, ln, r = nd, ln2, r2
             if ln < best_len:
                 best, best_len = dvec, ln
-        if best is None:
-            # nenhum palpite fechou: busca mais larga (raro)
-            i = np.arange(12) + 0.5
-            phi = np.arccos(1 - i / 12)
-            th = np.pi * (1 + 5 ** 0.5) * i
-            for dvec in np.c_[np.cos(th) * np.sin(phi), np.sin(th) * np.sin(phi), np.cos(phi)]:
-                if abs(float(dvec @ n0)) > 0.7:
-                    continue
-                ln, _r = ring(dvec)
-                if ln < best_len:
-                    best, best_len = dvec, ln
         return best
 
     def fill_planes(self, r1: Ring, r2: Ring | None = None, face: int | None = None):

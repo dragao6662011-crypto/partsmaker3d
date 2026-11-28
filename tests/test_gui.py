@@ -320,8 +320,29 @@ def test_parts_mode_flow(win, qtbot, models):
         win._paint_press(face, pt)
         qtbot.waitUntil(lambda: not win._contour_working, timeout=20000)
         assert win._contour_pin is not None and "contour-pin" in win.viewport.plotter.actors
+        assert "Passo 2" in win.seg_panel.contour_msg.text()
+        # segundo clique: outro limite horizontal, um pouco abaixo; pinta ou avisa (nunca fica mudo)
+        c0 = win._contour_pin
+        before2 = win._painter.seg.labels.copy()
+        p2 = c0.origin - np.array([0, 0, 0.08 * win._painter._diag])
+        _, f2 = win._painter.tree.query(p2)
+        pt2 = win._painter.centers[f2]
+        win._contour_last = None
+        win._paint_press(int(f2), pt2)
+        qtbot.waitUntil(lambda: not win._contour_working, timeout=20000)
+        msg = win.seg_panel.contour_msg.text()
+        assert (win._painter.seg.labels != before2).any() or "⚠" in msg
         win._contour_reset()
         assert win._contour_pin is None and "contour-pin" not in win.viewport.plotter.actors
+        assert "Passo 1" in win.seg_panel.contour_msg.text()
+        # a linha padrão é horizontal: todos os pontos na mesma altura
+        assert abs(c0.normal[2]) > 0.999
+        # trocar a direção/inclinação recalcula a linha sob o mouse
+        win.seg_panel.contour_tilt.setValue(20)
+        qtbot.waitUntil(lambda: win._contour_last is not None and not win._contour_busy, timeout=20000)
+        if win._contour_last[1] is not None:
+            assert abs(win._contour_last[1].normal[2]) < 0.99
+        win.seg_panel.contour_tilt.setValue(0)
     # pela tela: o movimento do mouse gera o pedido de contorno
     ev("MouseMoveEvent", w // 2 + 5, h // 2)
     win.viewport._paint_tick()

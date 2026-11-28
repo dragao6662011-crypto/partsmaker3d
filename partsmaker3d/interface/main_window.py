@@ -373,6 +373,13 @@ class MainWindow(QMainWindow):
         self._contour_timer.setSingleShot(True)
         self._contour_timer.setInterval(40)
         self._contour_timer.timeout.connect(self._contour_run)
+        self._contour_req = None  # último (face, ponto) sob o mouse, para refazer ao mudar a direção
+        sp.contour_dir.currentIndexChanged.connect(lambda *_: self._contour_dir_changed())
+        sp.contour_tilt.valueChanged.connect(lambda *_: self._contour_dir_changed())
+        sp.contour_tip.toggled.connect(lambda *_: self._contour_step_msg())
+        for key, step in (("[", -5), ("]", 5)):
+            sc = QShortcut(QKeySequence(key), self)
+            sc.activated.connect(lambda step=step: self._contour_tilt_step(step))
         self._seg_target: str | None = None
         self._painter = None
 
@@ -1371,6 +1378,7 @@ class MainWindow(QMainWindow):
             return
         self._contour_last = None
         self.viewport.show_contour("hover", None)
+        self._contour_step_msg()
         painter = self._painter
         if painter is not None and getattr(painter, "_V", None) is None:
             # prepara os dados do contorno em segundo plano, antes do primeiro uso
@@ -1383,6 +1391,54 @@ class MainWindow(QMainWindow):
         self._contour_timer.stop()
         self.viewport.show_contour("pin", None)
         self.viewport.show_contour("hover", None)
+        self._contour_step_msg()
+
+    def _contour_step_msg(self):
+        tip = self.seg_panel.contour_tip.isChecked()
+        if self._contour_pin is None:
+            self.seg_panel.set_contour_msg("Passo 1: leve o mouse até o primeiro limite (linha amarela) e clique.")
+        elif tip:
+            self.seg_panel.set_contour_msg("Passo 2: clique do lado que você quer pintar. Esc recomeça.")
+        else:
+            self.seg_panel.set_contour_msg("Passo 2: clique no outro limite. A região entre as duas linhas será "
+                                           "pintada. Esc recomeça.")
+
+    def _contour_axis(self):
+        """Normal do plano do corte conforme a escolha do painel: (eixo, fixo).
+
+        Horizontal = linha no nível do chão (plano perpendicular a Z); Vertical = linha em pé, de
+        frente para a câmera. A inclinação gira a linha na tela, em torno da direção da visão."""
+        mode = self.seg_panel.contour_dir.currentData()
+        if mode == "auto":
+            return None, False
+        cam = self.viewport.plotter.camera
+        view = np.asarray(cam.focal_point, float) - np.asarray(cam.position, float)
+        view /= max(np.linalg.norm(view), 1e-12)
+        up = np.array([0.0, 0.0, 1.0])
+        if mode == "vertical":
+            right = np.cross(view, up)
+            if np.linalg.norm(right) < 1e-6:  # olhando de cima: usa o "para cima" da tela
+                right = np.cross(view, np.asarray(cam.up, float))
+            n = right / max(np.linalg.norm(right), 1e-12)
+        else:
+            n = up
+        a = np.radians(self.seg_panel.contour_tilt.value())
+        if a:
+            k = view  # Rodrigues: gira n em torno da direção da visão
+            n = n * np.cos(a) + np.cross(k, n) * np.sin(a) + k * (k @ n) * (1 - np.cos(a))
+        return n / max(np.linalg.norm(n), 1e-12), True
+
+    def _contour_dir_changed(self):
+        self._contour_last = None
+        if self._contour_req is not None and self.seg_panel.tool() == "contorno":
+            face, point = self._contour_req
+            self._contour_hover(face, point)
+
+    def _contour_tilt_step(self, step):
+        if self._painter is None or self.seg_panel.tool() != "contorno":
+            return
+        sl = self.seg_panel.contour_tilt
+        sl.setValue(max(sl.minimum(), min(sl.maximum(), sl.value() + step)))
 
     def _contour_points(self, ring):
         """Segmentos da linha reta, levemente afastados da superfície para aparecerem por cima."""
@@ -1399,6 +1455,7 @@ class MainWindow(QMainWindow):
             return
         r = self.seg_panel.radius_mm()
         point = np.asarray(point, float)
+        self._contour_req = (int(face), point)
         last = self._contour_last
         if last is not None and np.linalg.norm(last[0] - point) < 0.25 * r:
             return
@@ -1416,9 +1473,10 @@ class MainWindow(QMainWindow):
         painter = self._painter
         painter._arrays()
         last = self._contour_last
-        # perto do contorno anterior: reaproveita a direção (muito mais rápido)
-        axis = None
-        if last is not None and last[1] is not None and np.linalg.norm(last[0] - point) < 0.15 * painter._diag:
+        axis, fixed = self._contour_axis()
+        # automática, perto do contorno anterior: reaproveita a direção (muito mais rápido)
+        if not fixed and last is not None and last[1] is not None and \
+                np.linalg.norm(last[0] - point) < 0.15 * painter._diag:
             axis = last[1].axis
         self._contour_busy = True
 
@@ -1428,7 +1486,14 @@ class MainWindow(QMainWindow):
                 return
             self._contour_last = (point, c, r)
             if self.seg_panel.tool() == "contorno" and not self._contour_working:
-                self.viewport.show_contour("hover", None if c is None else self._contour_points(c))
+                if c is None:
+                    self.viewport.show_contour("hover", None)
+                    self.seg_panel.set_contour_msg(
+                        "Aqui a linha não dá a volta na peça. Mova o mouse, incline a linha ([ e ]) ou troque "
+                        "a direção.", warn=True)
+                else:
+                    self.viewport.show_contour("hover", self._contour_points(c))
+                    self._contour_step_msg()
             if self._contour_next is not None:
                 self._contour_run()
 
@@ -1437,7 +1502,7 @@ class MainWindow(QMainWindow):
             if self._contour_next is not None:
                 self._contour_run()
 
-        run_task(painter.plane_ring, face, point, r, axis, on_done=done, on_error=fail)
+        run_task(painter.plane_ring, face, point, r, axis, fixed, on_done=done, on_error=fail)
 
     def _contour_click(self, face, point):
         """Clique com a ferramenta Contorno. Nada pesado roda na tela: se o contorno sob o mouse
@@ -1456,6 +1521,9 @@ class MainWindow(QMainWindow):
         if last is not None and last[1] is not None and np.linalg.norm(last[0] - point) < max(2 * r, 0.02 * painter._diag):
             ready = last[1]
         need_contour = not (pin is not None and tip)
+        axis, fixed = self._contour_axis()
+        if not fixed and last is not None and last[1] is not None:
+            axis = last[1].axis
         self._contour_working = True
         self._contour_timer.stop()
         self.viewport.setCursor(Qt.BusyCursor)
@@ -1463,8 +1531,7 @@ class MainWindow(QMainWindow):
         def work():
             c = ready
             if need_contour and c is None:
-                axis = last[1].axis if last is not None and last[1] is not None else None
-                c = painter.plane_ring(int(face), point, r, axis)
+                c = painter.plane_ring(int(face), point, r, axis, fixed)
             if pin is None:
                 return c, None, "", []
             if tip:
@@ -1484,19 +1551,17 @@ class MainWindow(QMainWindow):
             c, faces, msg, planes = res
             if pin is None:
                 if c is None:
-                    self.statusBar().showMessage(
-                        "Aqui não achei um corte que dê a volta só nesta parte. Tente outro ponto ou mude o "
-                        "Tamanho.", 8000)
+                    self._contour_warn("Aqui a linha não dá a volta na peça. Clique noutro ponto, incline a "
+                                       "linha ([ e ]) ou troque a direção.")
                     return
                 self._contour_pin = c
                 self._contour_last = (point, c, r)
                 self.viewport.show_contour("pin", self._contour_points(c))
-                self.statusBar().showMessage(
-                    "Primeiro limite marcado (azul). Agora clique do lado que quer pintar." if tip else
-                    "Primeiro limite marcado (azul). Agora clique no outro limite. Esc cancela.", 10000)
+                self._contour_step_msg()
+                self.statusBar().showMessage("Primeiro limite marcado (linha azul).", 6000)
                 return
             if faces is None or not len(faces):
-                self.statusBar().showMessage(msg, 10000)
+                self._contour_warn(msg + " O primeiro limite (azul) continua marcado; Esc recomeça.")
                 return
             painter.begin_stroke()
             label = self._paint_label()
@@ -1510,15 +1575,22 @@ class MainWindow(QMainWindow):
             self._seg_refresh_parts()
             self._contour_pin = None
             self.viewport.show_contour("pin", None)
+            self.seg_panel.set_contour_msg(f"Pronto: região pintada ({len(faces)} triângulos). Ctrl+Z desfaz. "
+                                           "Clique de novo para marcar outra.")
             self.statusBar().showMessage(f"Região pintada ({len(faces)} triângulos). Ctrl+Z desfaz.", 6000)
 
         def fail(m, tb):
             self._contour_working = False
             self.viewport.unsetCursor()
             log.error("contorno falhou: %s\n%s", m, tb)
-            self.statusBar().showMessage("Não foi possível calcular o contorno aqui.", 6000)
+            self._contour_warn("Não foi possível calcular o contorno aqui.")
 
         run_task(work, on_done=done, on_error=fail)
+
+    def _contour_warn(self, text):
+        self.seg_panel.set_contour_msg(text, warn=True)
+        self.statusBar().showMessage(text, 10000)
+        QApplication.beep()
 
     def _paint_press(self, face, point):
         if self._painter is None:
