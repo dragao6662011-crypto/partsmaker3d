@@ -247,19 +247,16 @@ pincel → corte seguindo as cores. Módulos em `partsmaker3d/segmentation/`:
   Cada pedaço vai para a cor que mais aparece nele (as tampas do corte não votam). Fronteiras que
   não envolvem uma ligação (mancha pintada na superfície) são ignoradas com aviso; partes que
   continuam ligadas por outro ponto também geram aviso, e o usuário decide se separa assim mesmo.
-* `brush.py` / **Contorno** (`Painter.contour_at` e `fill_between`): (1) a direção da parte no ponto é
-  a do corte plano *fechado* mais curto que passa por ele (busca em 20 direções numa vizinhança e
-  refinamento); (2) numa faixa em volta desse plano, o caminho fechado mais barato que dá a volta
-  (Dijkstra com uma "costura" que obriga a volta completa), com arestas de dobra bem mais baratas, então
-  a linha gruda na borda da bota, da roupa etc.; (3) o plano é reajustado ao contorno achado e o caminho
-  recalculado. Perto de uma dobra, o ponto de partida pula para ela. A região é o pedaço da superfície
-  limitado pelos contornos (componentes de faces sem atravessar as arestas da linha).
-  Desempenho: a direção parte de 3 a 7 palpites (normais em volta do ponto, sempre perpendiculares à
-  normal da superfície ali), refinados pelas normais do próprio corte; perto do contorno anterior a
-  direção é reaproveitada (cerca de 25 ms num modelo de 900 mil triângulos). Os dados da malha ficam em
-  arrays simples (cada acesso ao trimesh confere um hash). Na tela: no máximo um cálculo a cada 90 ms,
-  sempre o pedido mais recente, em segundo plano; o clique usa o contorno já mostrado, e a pintura da
-  região também roda em segundo plano.
+* `brush.py` / **Contorno** (`Painter.plane_ring` e `fill_planes`): corte reto. (1) A direção da parte
+  no ponto é a do corte plano fechado mais curto que passa por ele (3 a 7 palpites a partir das normais
+  em volta do ponto, perpendiculares à normal da superfície ali, refinados pelas normais do próprio
+  corte). (2) O anel é só o componente das faces cortadas pelo plano que contém o ponto (não o modelo
+  todo), e a linha é reta dentro de cada triângulo. (3) Para uma direção fixa, a projeção mín./máx. de
+  cada face no eixo fica guardada: ao deslizar o mouse, cada anel sai em ~4 ms num modelo de 900 mil
+  triângulos. A região pintada é o pedaço limitado pelos anéis; cada corte vira uma "dica" (`seg.hints`)
+  e a separação corta exatamente nesse plano. Na tela: no máximo um cálculo a cada 40 ms, sempre o pedido
+  mais recente, em segundo plano; o clique usa o anel já mostrado. `tools/medir_contorno.py` mede tudo
+  isso num computador (incluindo o tempo de desenho da tela).
 * `surface_cut.py`: **corte pela pintura**, para fronteiras que não são um anel plano (cabelo colado
   no corpo). Depois das lâminas, cada pedaço que ainda mistura cores é aberto ao longo da fronteira
   pintada; cada abertura vira um ciclo de arestas, fechado com uma tampa (triangulação do contorno

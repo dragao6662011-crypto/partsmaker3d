@@ -99,7 +99,7 @@ def _orient(mesh, labels, boundary: Boundary, origin, normal) -> np.ndarray:
 
 
 def _snap_to_hint(seg: Segmentation, boundary: Boundary, origin, normal):
-    for h in seg.hints:
+    for h in reversed(seg.hints):  # o mais recente (corte reto do Contorno) vale primeiro
         if {h.a, h.b} != {boundary.a, boundary.b}:
             continue
         hn = np.asarray(h.normal, float) / np.linalg.norm(h.normal)

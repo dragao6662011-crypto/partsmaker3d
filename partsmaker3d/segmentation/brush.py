@@ -15,7 +15,7 @@ from collections import deque
 import numpy as np
 import trimesh
 from scipy.sparse import coo_matrix
-from scipy.sparse.csgraph import connected_components, dijkstra
+from scipy.sparse.csgraph import connected_components
 from scipy.spatial import cKDTree
 
 from .labels import Segmentation, fill_unassigned
@@ -31,20 +31,15 @@ TOOLS = {
 MAX_UNDO = 30
 
 
-CREASE_DEG = 15.0  # dobras mais fechadas que isso "puxam" o contorno
+class Ring:
+    """Corte reto (plano) em volta de uma parte: só o anel que passa pelo ponto, não o modelo todo."""
 
-
-class Contour:
-    """Linha fechada sobre a superfície, dando a volta numa parte (perna, bota, braço...)."""
-
-    def __init__(self, verts: np.ndarray, points: np.ndarray):
-        self.verts = np.asarray(verts, np.int64)  # vértices em ordem (fecha no primeiro)
-        self.points = np.asarray(points, float)
-
-    def edge_keys(self, n_vertices: int) -> np.ndarray:
-        a, b = self.verts, np.roll(self.verts, -1)
-        lo, hi = np.minimum(a, b), np.maximum(a, b)
-        return lo * (n_vertices + 1) + hi
+    def __init__(self, origin, normal, faces, segments):
+        self.origin = np.asarray(origin, float)
+        self.normal = np.asarray(normal, float)  # = eixo da parte no ponto
+        self.axis = self.normal
+        self.faces = np.asarray(faces, np.int64)  # faces que o plano atravessa (o anel)
+        self.segments = np.asarray(segments, float)  # (k, 2, 3): a linha reta dentro de cada face
 
 
 class Painter:
@@ -63,7 +58,6 @@ class Painter:
         self.centers = mesh.triangles_center
         self.normals = mesh.face_normals
         self.tree = cKDTree(self.centers)
-        self._vgraph = None  # grafo de vértices do contorno (montado no primeiro uso)
         self.undo_stack: list[np.ndarray] = []
         self.redo_stack: list[np.ndarray] = []
 
@@ -145,147 +139,79 @@ class Painter:
         return np.nonzero(comp == comp[face])[0]
 
     # ------------------------------------------------------------ contorno
-    def _vertex_graph(self):
-        """Arestas da malha com custo baixo nas dobras (o contorno "gruda" nelas)."""
-        if self._vgraph is None:
+    def _arrays(self):
+        """Cópias simples dos dados da malha (no trimesh, cada acesso confere um hash: lento)."""
+        if getattr(self, "_V", None) is None:
             m = self.mesh
-            nv = len(m.vertices)
-            e = np.sort(m.face_adjacency_edges, axis=1)
-            ang = np.degrees(self.adj_angles)
-            length = np.linalg.norm(m.vertices[e[:, 0]] - m.vertices[e[:, 1]], axis=1)
-            cost = length * (0.03 + np.exp(-ang / CREASE_DEG)) + 1e-9
-            g = coo_matrix((np.r_[cost, cost], (np.r_[e[:, 0], e[:, 1]], np.r_[e[:, 1], e[:, 0]])),
-                           shape=(nv, nv)).tocsr()
-            keys = e[:, 0] * (nv + 1) + e[:, 1]
-            # cópias simples dos dados da malha: no trimesh, cada acesso confere o cache (lento)
             self._V = np.asarray(m.vertices, float)
             self._F = np.asarray(m.faces, np.int64)
             self._area = np.asarray(m.area_faces, float)
             self._diag = float(np.linalg.norm(m.extents))
-            self._vnormals = np.asarray(m.vertex_normals, float)
-            vang = np.zeros(nv)
-            np.maximum.at(vang, e[:, 0], ang)
-            np.maximum.at(vang, e[:, 1], ang)
-            self._vgraph = (g, keys, vang)
-        return self._vgraph
 
-    def contour_at(self, face: int, point, width: float, axis=None) -> Contour | None:
-        """Contorno que dá a volta na parte sob o cursor e passa pelo ponto.
+    # ------------------------------------------------------------ contorno (corte reto)
+    def plane_ring(self, face: int, point, width: float, axis=None) -> Ring | None:
+        """Anel do corte reto pelo ponto, perpendicular à parte (perna, bota, braço...).
 
-        A direção da parte (o "eixo" da perna, da bota...) vem das normais em volta do
-        ponto. Numa faixa de largura ``width`` em volta desse corte, procura o caminho
-        fechado mais barato que dá a volta, e as arestas de dobra são bem mais baratas:
-        a linha acompanha a borda da bota, a barra da calça, a gola...
+        ``axis``: direção já conhecida (do anel anterior, ao deslizar o mouse); se não servir
+        aqui, procura de novo. Só a direção nova é um pouco mais cara.
         """
-        g, _keys, vang = self._vertex_graph()
-        v = self._V
-        F = self._F
+        self._arrays()
         p = np.asarray(point, float)
-        width = max(float(width), 0.012 * self._diag)  # faixa mínima para achar a borda
-        tri = F[int(face)]
-        s = int(tri[np.argmin(np.linalg.norm(v[tri] - p, axis=1))])
-        reused = axis is not None
-        axis = self._best_axis(int(face), p, width) if axis is None else np.asarray(axis, float)
+        width = max(float(width), 0.012 * self._diag)
+        if axis is not None:
+            ring = self._section(int(face), p, np.asarray(axis, float))
+            if ring is not None and self._local(ring, p):
+                return ring
+        axis = self._best_axis(int(face), p, width)
         if axis is None:
             return None
-        # perto de uma dobra (borda da bota, barra da roupa), o contorno começa nela
-        vids = np.unique(F[np.asarray(self.tree.query_ball_point(p, r=float(width)), np.int64)].ravel())
-        if len(vids):
-            close = vids[np.abs((v[vids] - p) @ axis) <= width]
-            if len(close) and vang[close].max() >= 2 * CREASE_DEG:
-                top = close[vang[close] >= 0.8 * vang[close].max()]
-                s = int(top[np.argmin(np.linalg.norm(v[top] - p, axis=1))])
-                p = v[s]
-        loop = self._trace(g, s, p, axis, p, width)
-        if loop is None and reused:
-            # a direção do contorno anterior não serve aqui: procura de novo
-            axis = self._best_axis(int(face), p, width)
-            if axis is None:
-                return None
-            loop = self._trace(g, s, p, axis, p, width)
-        # a primeira direção é aproximada: ajusta o plano ao contorno achado e refaz
-        for _ in range(2):
-            if loop is None:
-                break
-            pts = v[loop]
-            cc = pts.mean(axis=0)
-            evals, evecs = np.linalg.eigh(np.cov((pts - cc).T))
-            ax2 = evecs[:, 0] * (1 if evecs[:, 0] @ axis >= 0 else -1)
-            if abs(float(ax2 @ axis)) > 0.9999:
-                break
-            new = self._trace(g, s, p, ax2, cc, width)
-            if new is None:
-                break
-            loop, axis = new, ax2
-        if loop is None:
-            return None
-        c = Contour(loop, v[loop])
-        c.axis = axis
-        c.origin = p
-        return c
+        ring = self._section(int(face), p, axis)
+        return ring if ring is not None and self._local(ring, p) else None
 
-    def _trace(self, g, s, p, axis, plane_pt, width):
-        v = self._V
-        # faixa em volta do corte pelo ponto, ligada ao ponto
-        d = (v - plane_pt) @ axis
-        diag = self._diag
-        cand = np.nonzero((np.abs(d) <= width) & (np.linalg.norm(v - p, axis=1) <= 0.6 * diag))[0]
-        if s not in set(cand.tolist()):
-            cand = np.unique(np.r_[cand, s])
-        sub = g[cand][:, cand].tocoo()
-        k, comp = connected_components(sub, directed=False)
-        si = int(np.searchsorted(cand, s))
-        keep = comp == comp[si]
-        band = cand[keep]
-        if len(band) < 8:
-            return None
-        remap = -np.ones(len(cand), np.int64)
-        remap[keep] = np.arange(len(band))
-        mask = keep[sub.row] & keep[sub.col]
-        r_i, c_i, wts = remap[sub.row[mask]], remap[sub.col[mask]], sub.data[mask]
-        x = v[band]
-        c = x.mean(axis=0)
-        radial = (p - c) - ((p - c) @ axis) * axis
-        if np.linalg.norm(radial) < 1e-9:
-            return None
-        radial /= np.linalg.norm(radial)
-        tang = np.cross(axis, radial)
-        tv = (x - c) @ tang
-        rv = (x - c) @ radial
-        s_loc = int(remap[si])
-        # corta a faixa numa "costura" que sai do ponto para fora: o caminho tem de dar a volta
-        cross = (np.sign(tv[r_i]) != np.sign(tv[c_i])) & ((rv[r_i] + rv[c_i]) > 0)
-        at_s = (r_i == s_loc) | (c_i == s_loc)
-        ok = ~cross & ~at_s
-        n = len(band)
-        rows, cols, data = [r_i[ok]], [c_i[ok]], [wts[ok]]
-        # as arestas que saem do ponto: as do lado + ficam no ponto, as do lado - vão para a "cópia"
-        es = np.nonzero(r_i == s_loc)[0]  # cada aresta do ponto uma vez (o grafo é simétrico)
-        other = c_i[es]
-        plus = tv[other] >= 0
-        node = np.where(plus, s_loc, n)
-        rows += [node, other]
-        cols += [other, node]
-        data += [wts[es], wts[es]]
-        gg = coo_matrix((np.concatenate(data), (np.concatenate(rows), np.concatenate(cols))),
-                        shape=(n + 1, n + 1)).tocsr()
-        dist, pred = dijkstra(gg, directed=True, indices=s_loc, return_predecessors=True)
-        if not np.isfinite(dist[n]):
-            return None  # não dá a volta (o ponto não está numa parte "cilíndrica")
-        path = []
-        cur = n
-        while cur != s_loc and cur >= 0:
-            path.append(cur)
-            cur = pred[cur]
-        if cur != s_loc:
-            return None
-        path = path[1:][::-1]  # tira a cópia do ponto; começa logo depois do ponto
-        loop = np.r_[s, band[np.asarray(path, np.int64)]] if path else np.array([s])
-        if len(loop) < 3 or len(np.unique(loop)) != len(loop):
-            return None
-        return loop
+    def _local(self, ring: Ring, p) -> bool:
+        # um anel que dá a volta no modelo inteiro não é "aquela parte"
+        ext = np.ptp(ring.segments.reshape(-1, 3), axis=0)
+        return float(np.linalg.norm(ext)) < 0.7 * self._diag
 
-    def _best_axis(self, face: int, p: np.ndarray, width: float):
+    def _section(self, face: int, p: np.ndarray, axis: np.ndarray) -> Ring | None:
+        V, F = self._V, self._F
+        axis = axis / np.linalg.norm(axis)
+        # Para uma direção fixa, a projeção de cada face no eixo (mín./máx.) é calculada uma vez;
+        # depois, achar as faces que o plano corta é só uma comparação (ao deslizar o mouse,
+        # a direção é a mesma e cada anel sai em poucos milissegundos).
+        cache = getattr(self, "_proj", None)
+        if cache is None or float(cache[0] @ axis) < 1 - 1e-9:
+            pv = V @ axis
+            fp = pv[F]
+            cache = self._proj = (axis.copy(), fp.min(axis=1), fp.max(axis=1))
+        _ax, fmin, fmax = cache
+        o = float(p @ axis)
+        crossed = np.nonzero((fmin < o) & (fmax > o))[0]
+        crossed = np.unique(np.r_[crossed, face])
+        sub = self.csr[crossed][:, crossed]
+        _, comp = connected_components(sub, directed=False)
+        k = int(np.searchsorted(crossed, face))
+        ring = crossed[comp == comp[k]]
+        # a linha reta dentro de cada face: liga os dois pontos onde o plano corta as arestas
+        tri = V[F[ring]]
+        dd = (tri - p) @ axis
+        pts = []
+        for e0, e1 in ((0, 1), (1, 2), (2, 0)):
+            den = dd[:, e0] - dd[:, e1]
+            t = dd[:, e0] / np.where(np.abs(den) < 1e-12, 1e-12, den)
+            ok = dd[:, e0] * dd[:, e1] < 0
+            pts.append(np.where(ok[:, None], tri[:, e0] + (tri[:, e1] - tri[:, e0]) * t[:, None], np.nan))
+        pts = np.stack(pts, axis=1)
+        good = ~np.isnan(pts[:, :, 0])
+        two = good.sum(axis=1) == 2
+        if two.sum() < 3:
+            return None
+        segs = pts[two][good[two]].reshape(-1, 2, 3)
+        r = Ring(p, axis, ring, segs)
+        r.seg_faces = ring[two]
+        return r
+
+    def _best_axis(self, face: int, p: np.ndarray, width: float):  # noqa: C901
         """Direção da parte no ponto (o "eixo" da perna, da bota...).
 
         Numa parte "cilíndrica", o corte reto fechado mais curto que passa pelo ponto é o
@@ -294,7 +220,7 @@ class Painter:
         cada um pelas normais do corte e fica com o corte fechado mais curto. Poucas
         avaliações, só na vizinhança do ponto: rápido mesmo em malhas grandes.
         """
-        self._vertex_graph()
+        self._arrays()
         v, F, diag = self._V, self._F, self._diag
         radius = max(8.0 * width, 0.2 * diag)
         crop = np.asarray(self.tree.query_ball_point(p, r=radius), np.int64)
@@ -382,47 +308,60 @@ class Painter:
                     best, best_len = dvec, ln
         return best
 
-    def _regions(self, contours: list[Contour]):
-        """Pedaços da superfície separados pelos contornos (componentes de faces)."""
-        _g, akeys, _vn = self._vertex_graph()
-        nv = len(self._V)
-        seam = np.concatenate([c.edge_keys(nv) for c in contours])
-        blocked = np.isin(akeys, seam)
-        a = self.adj[~blocked]
+    def fill_planes(self, r1: Ring, r2: Ring | None = None, face: int | None = None):
+        """Faces entre dois cortes retos, ou de um corte até a ponta do lado de ``face``.
+
+        Devolve (faces, mensagem, planos). ``planos``: (origem, normal apontando para a região,
+        rótulo do outro lado) de cada corte, para a separação cortar exatamente ali.
+        """
+        self._arrays()
+        rings = [r1] + ([r2] if r2 is not None else [])
         n = len(self.centers)
+        blocked = np.zeros(n, bool)
+        for r in rings:
+            blocked[r.faces] = True
+        a = self.adj[~blocked[self.adj[:, 0]] & ~blocked[self.adj[:, 1]]]
         g = coo_matrix((np.ones(len(a)), (a[:, 0], a[:, 1])), shape=(n, n))
         _, comp = connected_components(g, directed=False)
-        sides = []
-        for c in contours:
-            hit = np.isin(akeys, c.edge_keys(nv))
-            sides.append(set(comp[self.adj[hit].ravel()].tolist()))
-        return comp, sides
-
-    def fill_between(self, c1: Contour, c2: Contour | None = None, face: int | None = None):
-        """Faces entre dois contornos, ou do contorno até a ponta do lado de ``face``.
-
-        Devolve (faces, mensagem). Sem faces quando o contorno não fecha ou a escolha
-        pintaria quase o modelo todo.
-        """
-        contours = [c1] + ([c2] if c2 is not None else [])
-        comp, sides = self._regions(contours)
         area = np.bincount(comp, weights=self._area)
+        sides = []
+        for r in rings:
+            nb = self.csr[r.faces].indices
+            nb = nb[~blocked[nb]]
+            sides.append(set(comp[nb].tolist()))
+        none = np.zeros(0, np.int64)
         if len(sides[0]) < 2:
-            return np.zeros(0, np.int64), "O primeiro contorno não separa a peça; clique num ponto onde ele dê a volta inteira."
-        if c2 is not None:
+            return none, "O corte não separa a peça aqui; clique num ponto onde ele dê a volta só nesta parte.", []
+        if r2 is not None:
             if len(sides[1]) < 2:
-                return np.zeros(0, np.int64), "O segundo contorno não separa a peça; tente outro ponto."
+                return none, "O segundo corte não separa a peça; tente outro ponto.", []
             both = sides[0] & sides[1]
             if not both:
-                return np.zeros(0, np.int64), "Os dois contornos não limitam uma região; tente de novo."
+                return none, "Os dois cortes não limitam uma região; tente de novo.", []
             k = min(both, key=lambda x: area[x])
         else:
+            if face is None or blocked[int(face)]:
+                return none, "Clique um pouco mais longe da linha, do lado que quer pintar.", []
             k = int(comp[int(face)])
             if k not in sides[0]:
-                return np.zeros(0, np.int64), "Clique do lado do contorno que você quer pintar."
+                return none, "Clique do lado do corte que você quer pintar.", []
         if area[k] > 0.6 * area.sum():
-            return np.zeros(0, np.int64), "Isso pintaria quase o modelo todo; confira os contornos."
-        return np.nonzero(comp == k)[0], ""
+            return none, "Isso pintaria quase o modelo todo; confira os cortes.", []
+        region = comp == k
+        out = [np.nonzero(region)[0]]
+        planes = []
+        labels = self.seg.labels
+        for r in rings:
+            nrm = r.normal / np.linalg.norm(r.normal)
+            dc = (self.centers - r.origin) @ nrm
+            sign = 1.0 if dc[region].mean() >= 0 else -1.0
+            # faces do anel do lado da região (a borda fica no plano, dos dois lados igual)
+            out.append(r.faces[dc[r.faces] * sign >= 0])
+            nb = self.csr[r.faces].indices
+            nb = nb[~blocked[nb] & ~region[nb]]
+            other = int(np.bincount(np.maximum(labels[nb], 0)).argmax()) if len(nb) else -1
+            planes.append((r.origin, nrm * sign, other))
+        return np.unique(np.concatenate(out)), "", planes
 
     def polygon_faces(self, polygon_display, world_to_display, camera_position, parallel_dir=None) -> np.ndarray:
         """Faces viradas para a câmera cujo centro (na tela) cai dentro do polígono."""

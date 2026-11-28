@@ -114,11 +114,11 @@ personagem de pé (Funko, boneco, figura).
      ou do sapato). "Dobras" ajusta a sensibilidade.
    * **Balde**: clique e ele preenche a região inteira daquela cor até as dobras.
    * **Retângulo** e **Laço**: pintam tudo o que está virado para você dentro da área desenhada.
-   * **Contorno**: passe o mouse sobre a peça e aparece uma linha amarela que dá a volta nela,
-     grudando na borda mais próxima (topo da bota, barra da calça, punho). Clique num limite (a linha
-     fica azul) e depois no outro: tudo entre os dois fica com a cor escolhida. Para pontas (mão, pé,
-     bico do chapéu), marque "Contorno até a ponta", clique no limite e depois do lado que quer
-     pintar. Se a linha não pegar a borda, aumente o Tamanho. Esc cancela.
+   * **Contorno**: passe o mouse sobre a peça e aparece uma linha reta (um corte plano) que dá a
+     volta só naquela parte, de lado a lado (perna, bota, braço). Clique num limite (a linha fica azul)
+     e depois no outro: tudo entre os dois fica com a cor escolhida. Para pontas (mão, pé, bico do
+     chapéu), marque "Contorno até a ponta", clique no limite e depois do lado que quer pintar. Na
+     hora de separar, a peça é cortada exatamente nesse plano, reto e simétrico. Esc cancela.
    * **Apagar**: a área volta para a parte vizinha. **Desfazer/Refazer** (Ctrl+Z / Ctrl+Y) por pincelada.
    * **+ Nova cor** cria mais peças (vaso, chapéu, espada…); duplo clique no nome renomeia.
      **Sugerir de novo** descarta a pintura e reconhece outra vez.

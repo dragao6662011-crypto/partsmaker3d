@@ -190,33 +190,49 @@ def test_hair_glued_to_body_follows_paint():
     assert ok >= 1  # ainda há encaixe possível entre cabeça e corpo
 
 
-def test_contour_tool_follows_boot_edge():
-    """Ferramenta Contorno: a linha gruda na borda da bota e pinta entre dois limites ou até a ponta."""
+def test_contour_tool_straight_cut():
+    """Ferramenta Contorno: corte reto em volta só da perna; pinta entre dois cortes ou até a ponta."""
     from partsmaker3d.segmentation.labels import PartLabel, Segmentation, paint_mesh
     leg = mt._capsule(5, 40, (0, 0, 25))
     boot = trimesh.creation.cylinder(radius=6.2, height=12, sections=64)
     boot.apply_translation((0, 0, 6))
-    body = mt._ellipsoid((14, 10, 12), (0, 0, 50))
-    m = paint_mesh(mt.union([leg, boot, body]))
+    leg2 = mt._capsule(5, 40, (16, 0, 25))  # outra perna: o corte não pode passar por ela
+    body = mt._ellipsoid((22, 10, 12), (8, 0, 50))
+    m = paint_mesh(mt.union([leg, boot, leg2, body]))
     seg = Segmentation(np.zeros(len(m.faces), np.int32), [PartLabel("A", (1, 0, 0)), PartLabel("B", (0, 1, 0))])
     p = Painter(m, seg)
 
-    def at(pt):
+    def at(pt, axis=None):
         _, f = p.tree.query(pt)
-        return p.contour_at(int(f), m.triangles_center[f], 2.0)
+        return p.plane_ring(int(f), m.triangles_center[f], 2.0, axis)
 
-    top = at(np.array([5.3, 0, 12.6]))  # o usuário aponta perto da borda da bota
+    top = at(np.array([-5.0, 0, 20.0]))
     assert top is not None
-    assert np.allclose(top.points[:, 2], 12.0, atol=0.05)  # a linha segue a borda, não o ponto clicado
-    mid = at(np.array([5.0, 0, 30]))
-    assert mid is not None and np.ptp(mid.points[:, 2]) < 1.5
-    faces, msg = p.fill_between(top, mid)
-    z = m.triangles_center[faces][:, 2]
-    assert len(faces) and not msg and z.min() > 11.9 and z.max() < 31
+    z = top.segments[:, :, 2]
+    assert np.ptp(z) < 0.05  # linha reta (plano), não segue os triângulos
+    assert top.segments[:, :, 0].max() < 6  # só a perna da esquerda
+    low = at(np.array([-6.2, 0, 8.0]), axis=top.axis)  # reaproveita a direção
+    assert low is not None and np.ptp(low.segments[:, :, 2]) < 0.05
+    faces, msg, planes = p.fill_planes(top, low)
+    zc = m.triangles_center[faces][:, 2]
+    assert len(faces) and not msg and zc.min() > 7.5 and zc.max() < 20.5
+    assert len(planes) == 2 and all(o == 0 for _, _, o in planes)
+    # a separação corta exatamente nos planos do Contorno (reto e simétrico)
+    from partsmaker3d.segmentation.slab import Slab
+    p.paint(faces, 1)
+    for origin, normal, other in planes:
+        p.seg.hints.append(Slab(origin, normal, None, 1, other))
+    res = split_by_labels(m, p.seg)
+    assert res.valid
+    zs = sorted(float(sl.origin[2]) for sl in res.slabs if {sl.a, sl.b} == {0, 1})
+    assert len(zs) == 2 and abs(zs[0] - low.origin[2]) < 1e-6 and abs(zs[1] - top.origin[2]) < 1e-6
+    p.undo_stack.clear()
+    p.seg.labels[:] = 0
+    p.seg.hints.clear()
     _, sole = p.tree.query([0, 0, 0.1])
-    faces, msg = p.fill_between(top, None, int(sole))  # até a ponta (a bota inteira)
-    z = m.triangles_center[faces][:, 2]
-    assert len(faces) and z.max() <= 12.05 and z.min() < 0.5
-    _, head = p.tree.query([0, 0, 62])
-    faces, msg = p.fill_between(top, None, int(head))  # o lado grande: recusado
+    faces, msg, _ = p.fill_planes(top, None, int(sole))  # até a ponta (pé e bota)
+    zc = m.triangles_center[faces][:, 2]
+    assert len(faces) and zc.max() < 20.5 and zc.min() < 0.5
+    _, head = p.tree.query([8, 0, 62])
+    faces, msg, _ = p.fill_planes(top, None, int(head))  # o lado grande: recusado
     assert not len(faces) and msg

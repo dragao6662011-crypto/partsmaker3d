@@ -371,7 +371,7 @@ class MainWindow(QMainWindow):
         self._contour_next = None
         self._contour_timer = QTimer(self)
         self._contour_timer.setSingleShot(True)
-        self._contour_timer.setInterval(90)
+        self._contour_timer.setInterval(40)
         self._contour_timer.timeout.connect(self._contour_run)
         self._seg_target: str | None = None
         self._painter = None
@@ -1372,9 +1372,9 @@ class MainWindow(QMainWindow):
         self._contour_last = None
         self.viewport.show_contour("hover", None)
         painter = self._painter
-        if painter is not None and painter._vgraph is None:
-            # prepara as estruturas do contorno em segundo plano, antes do primeiro uso
-            run_task(painter._vertex_graph, on_done=lambda *_: None, on_error=lambda *_: None)
+        if painter is not None and getattr(painter, "_V", None) is None:
+            # prepara os dados do contorno em segundo plano, antes do primeiro uso
+            run_task(painter._arrays, on_done=lambda *_: None, on_error=lambda *_: None)
 
     def _contour_reset(self):
         self._contour_pin = None
@@ -1384,10 +1384,13 @@ class MainWindow(QMainWindow):
         self.viewport.show_contour("pin", None)
         self.viewport.show_contour("hover", None)
 
-    def _contour_points(self, contour):
+    def _contour_points(self, ring):
+        """Segmentos da linha reta, levemente afastados da superfície para aparecerem por cima."""
         p = self._painter
-        p._vertex_graph()
-        return contour.points + p._vnormals[contour.verts] * (0.002 * p._diag)
+        p._arrays()
+        segs = ring.segments.copy()
+        segs += p.normals[ring.seg_faces][:, None, :] * (0.002 * p._diag)
+        return segs
 
     def _contour_hover(self, face, point):
         """Mouse sobre o modelo: o contorno é calculado quando o mouse para um instante,
@@ -1411,10 +1414,11 @@ class MainWindow(QMainWindow):
             return
         face, point, r = req
         painter = self._painter
+        painter._arrays()
         last = self._contour_last
         # perto do contorno anterior: reaproveita a direção (muito mais rápido)
         axis = None
-        if last is not None and last[1] is not None and np.linalg.norm(last[0] - point) < 4 * max(r, 0.012 * painter._diag):
+        if last is not None and last[1] is not None and np.linalg.norm(last[0] - point) < 0.15 * painter._diag:
             axis = last[1].axis
         self._contour_busy = True
 
@@ -1433,7 +1437,7 @@ class MainWindow(QMainWindow):
             if self._contour_next is not None:
                 self._contour_run()
 
-        run_task(painter.contour_at, face, point, r, axis, on_done=done, on_error=fail)
+        run_task(painter.plane_ring, face, point, r, axis, on_done=done, on_error=fail)
 
     def _contour_click(self, face, point):
         """Clique com a ferramenta Contorno. Nada pesado roda na tela: se o contorno sob o mouse
@@ -1442,6 +1446,7 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage("Calculando o contorno…", 2000)
             return
         painter = self._painter
+        painter._arrays()
         r = self.seg_panel.radius_mm()
         point = np.asarray(point, float)
         tip = self.seg_panel.contour_tip.isChecked()
@@ -1459,29 +1464,29 @@ class MainWindow(QMainWindow):
             c = ready
             if need_contour and c is None:
                 axis = last[1].axis if last is not None and last[1] is not None else None
-                c = painter.contour_at(int(face), point, r, axis)
+                c = painter.plane_ring(int(face), point, r, axis)
             if pin is None:
-                return c, None, ""
+                return c, None, "", []
             if tip:
-                faces, msg = painter.fill_between(pin, None, int(face))
+                faces, msg, planes = painter.fill_planes(pin, None, int(face))
             elif c is None:
-                faces, msg = np.zeros(0, np.int64), ("Aqui não achei uma linha que dê a volta na peça; clique "
-                                                      "noutro ponto do segundo limite.")
+                faces, msg, planes = np.zeros(0, np.int64), ("Aqui não achei um corte que dê a volta só nesta "
+                                                             "parte; clique noutro ponto do segundo limite."), []
             else:
-                faces, msg = painter.fill_between(pin, c)
-            return c, faces, msg
+                faces, msg, planes = painter.fill_planes(pin, c)
+            return c, faces, msg, planes
 
         def done(res):
             self._contour_working = False
             self.viewport.unsetCursor()
             if self._closed or self._painter is not painter:
                 return
-            c, faces, msg = res
+            c, faces, msg, planes = res
             if pin is None:
                 if c is None:
                     self.statusBar().showMessage(
-                        "Aqui não achei uma linha que dê a volta na peça. Clique bem na borda (ex.: topo da "
-                        "bota) ou mude o Tamanho.", 8000)
+                        "Aqui não achei um corte que dê a volta só nesta parte. Tente outro ponto ou mude o "
+                        "Tamanho.", 8000)
                     return
                 self._contour_pin = c
                 self._contour_last = (point, c, r)
@@ -1494,7 +1499,14 @@ class MainWindow(QMainWindow):
                 self.statusBar().showMessage(msg, 10000)
                 return
             painter.begin_stroke()
+            label = self._paint_label()
             self._apply_paint(faces, render=True)
+            if label >= 0:
+                # a separação vai cortar exatamente nesses planos (corte reto e simétrico)
+                from ..segmentation.slab import Slab
+                for origin, normal, other in planes:
+                    if other >= 0 and other != label:
+                        painter.seg.hints.append(Slab(np.asarray(origin), np.asarray(normal), None, label, other))
             self._seg_refresh_parts()
             self._contour_pin = None
             self.viewport.show_contour("pin", None)

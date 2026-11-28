@@ -844,8 +844,13 @@ class Viewport(QWidget):
             self.request_render()
             return
         pts = np.asarray(points, float)
-        n = len(pts)
-        lines = np.r_[n + 1, np.arange(n), 0]
+        if pts.ndim == 3:  # segmentos soltos (k, 2, 3): linha reta dentro de cada triângulo
+            k = len(pts)
+            pts = pts.reshape(-1, 3)
+            lines = np.c_[np.full(k, 2), np.arange(0, 2 * k, 2), np.arange(1, 2 * k, 2)].ravel()
+        else:
+            n = len(pts)
+            lines = np.r_[n + 1, np.arange(n), 0]
         color = ("#ffd34d" if ok else "#ff6b6b") if kind == "hover" else "#4dd2ff"
         if kind in polys and name in self.plotter.actors:
             poly = polys[kind]
