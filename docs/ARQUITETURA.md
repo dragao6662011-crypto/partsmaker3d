@@ -253,8 +253,13 @@ pincel → corte seguindo as cores. Módulos em `partsmaker3d/segmentation/`:
   (Dijkstra com uma "costura" que obriga a volta completa), com arestas de dobra bem mais baratas, então
   a linha gruda na borda da bota, da roupa etc.; (3) o plano é reajustado ao contorno achado e o caminho
   recalculado. Perto de uma dobra, o ponto de partida pula para ela. A região é o pedaço da superfície
-  limitado pelos contornos (componentes de faces sem atravessar as arestas da linha). Ao passar o
-  mouse, o cálculo roda em segundo plano (só o pedido mais recente).
+  limitado pelos contornos (componentes de faces sem atravessar as arestas da linha).
+  Desempenho: a direção parte de 3 a 7 palpites (normais em volta do ponto, sempre perpendiculares à
+  normal da superfície ali), refinados pelas normais do próprio corte; perto do contorno anterior a
+  direção é reaproveitada (cerca de 25 ms num modelo de 900 mil triângulos). Os dados da malha ficam em
+  arrays simples (cada acesso ao trimesh confere um hash). Na tela: no máximo um cálculo a cada 90 ms,
+  sempre o pedido mais recente, em segundo plano; o clique usa o contorno já mostrado, e a pintura da
+  região também roda em segundo plano.
 * `surface_cut.py`: **corte pela pintura**, para fronteiras que não são um anel plano (cabelo colado
   no corpo). Depois das lâminas, cada pedaço que ainda mistura cores é aberto ao longo da fronteira
   pintada; cada abertura vira um ciclo de arestas, fechado com uma tampa (triangulação do contorno

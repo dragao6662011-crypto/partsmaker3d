@@ -318,6 +318,7 @@ def test_parts_mode_flow(win, qtbot, models):
     if win._contour_last[1] is not None:
         assert "contour-hover" in win.viewport.plotter.actors
         win._paint_press(face, pt)
+        qtbot.waitUntil(lambda: not win._contour_working, timeout=20000)
         assert win._contour_pin is not None and "contour-pin" in win.viewport.plotter.actors
         win._contour_reset()
         assert win._contour_pin is None and "contour-pin" not in win.viewport.plotter.actors

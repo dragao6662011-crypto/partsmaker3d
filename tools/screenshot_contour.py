@@ -62,11 +62,15 @@ def main():
     pump(app)
     win.grab().save(out + "_hover.png")
     win._paint_press(int(f), c[f])
+    while win._contour_working:
+        pump(app, 0.1)
     pump(app)
     z2 = zl.min() + 0.15 * (zl.max() - zl.min())
     sole = np.nonzero(leg & (np.abs(c[:, 2] - z2) < 0.4))[0]
     g = sole[np.argmin(c[sole, 1])]
     win._paint_press(int(g), c[g])
+    while win._contour_working:
+        pump(app, 0.1)
     pump(app)
     win.grab().save(out + "_pintado.png")
     print("faces na cor nova:", int((p.seg.labels == idx).sum()))
