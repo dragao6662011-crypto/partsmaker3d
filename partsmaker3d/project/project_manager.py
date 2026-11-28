@@ -63,6 +63,21 @@ def save_project(doc: Document, path: str) -> str:
         {"id": p.id, "nome": p.name, "malha": f"original_malhas/{p.id}.npz"} for p in doc.original_parts
     ]
     tmp = path + ".tmp"
+    try:
+        _write_zip(tmp, manifest, doc)
+    except BaseException:
+        if os.path.exists(tmp):  # não deixa um arquivo pela metade para trás
+            os.remove(tmp)
+        raise
+    os.replace(tmp, path)  # gravação atômica: um projeto antigo nunca fica corrompido
+    doc.path = path
+    doc.name = os.path.splitext(os.path.basename(path))[0]
+    doc.dirty = False
+    log.info("Projeto salvo em %s", path)
+    return path
+
+
+def _write_zip(tmp, manifest, doc):
     with zipfile.ZipFile(tmp, "w", compression=zipfile.ZIP_DEFLATED) as zf:
         zf.writestr("projeto.json", json.dumps(manifest, ensure_ascii=False, indent=2))
         if manifest["original"]["armazenado"]:
@@ -77,15 +92,20 @@ def save_project(doc: Document, path: str) -> str:
         for part in doc.original_parts:
             zf.writestr(f"original_malhas/{part.id}.npz", _mesh_bytes(part.mesh),
                         compress_type=zipfile.ZIP_STORED)
-    os.replace(tmp, path)  # gravação atômica: um projeto antigo nunca fica corrompido
-    doc.path = path
-    doc.name = os.path.splitext(os.path.basename(path))[0]
-    doc.dirty = False
-    log.info("Projeto salvo em %s", path)
-    return path
 
 
 def open_project(path: str) -> Document:
+    try:
+        return _open_project(path)
+    except ProjectError:
+        raise
+    except Exception as exc:  # noqa: BLE001 - arquivo danificado ou incompleto
+        log.exception("Projeto danificado: %s", path)
+        raise ProjectError(f"O arquivo de projeto está danificado ou incompleto ({type(exc).__name__}: {exc}).") \
+            from exc
+
+
+def _open_project(path: str) -> Document:
     try:
         zf = zipfile.ZipFile(path)
     except (OSError, zipfile.BadZipFile) as exc:

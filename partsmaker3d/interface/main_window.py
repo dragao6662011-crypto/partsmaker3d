@@ -565,8 +565,18 @@ class MainWindow(QMainWindow):
             return self.save()
         return r == QMessageBox.Discard
 
+    def _ready_to_switch(self) -> bool:
+        """Antes de abrir/criar outro projeto: espera tarefas e sai dos modos (corte, encaixes, pintura)."""
+        if self._busy:
+            self.statusBar().showMessage("Aguarde a tarefa atual terminar.", 4000)
+            return False
+        self.cancel_parts()
+        self.cancel_cut()
+        self.close_connectors()
+        return True
+
     def new_project(self):
-        if not self.confirm_discard():
+        if not self._ready_to_switch() or not self.confirm_discard():
             return
         self.doc = Document()
         self.selected = []
@@ -589,6 +599,8 @@ class MainWindow(QMainWindow):
             self.open_model(path, new_project=not self.doc.parts)
 
     def open_path(self, path: str):
+        if not self._ready_to_switch():
+            return
         self.settings.setValue("last_dir", os.path.dirname(path))
         if path.lower().endswith(PROJECT_EXT):
             self.open_project_file(path)
@@ -598,7 +610,7 @@ class MainWindow(QMainWindow):
             self.open_model(path, new_project=True)
 
     def open_project_file(self, path: str):
-        if not self.confirm_discard():
+        if not self._ready_to_switch() or not self.confirm_discard():
             return
         try:
             doc = open_project(path)
@@ -614,6 +626,8 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage(f"Projeto aberto: {os.path.basename(path)}", 5000)
 
     def open_model(self, path: str, new_project: bool = True):
+        if not self._ready_to_switch():
+            return
         self.settings.setValue("last_dir", os.path.dirname(path))
         self.set_busy(f"Lendo {os.path.basename(path)}…")
         run_task(load_and_analyze, path,
@@ -675,7 +689,8 @@ class MainWindow(QMainWindow):
         try:
             QApplication.setOverrideCursor(Qt.WaitCursor)
             save_project(self.doc, path)
-        except OSError as exc:
+        except Exception as exc:  # noqa: BLE001 - qualquer falha vira aviso, nunca fecha o programa
+            log.exception("falha ao salvar %s", path)
             self._error("Erro ao salvar", f"Não foi possível salvar o projeto: {exc}")
             return False
         finally:
@@ -791,7 +806,8 @@ class MainWindow(QMainWindow):
             QMessageBox.information(
                 self, "Separar componentes",
                 "Não há componentes desconectados: cada peça já é uma malha única e contínua.\n\n"
-                "Para separar regiões ligadas (como cabeça e corpo) será usado o corte por plano (Etapa 2).")
+                "Para separar regiões ligadas (como cabeça e corpo), use “Separar em partes” ou o "
+                "Corte por plano.")
             return
         self.refresh()
         self.statusBar().showMessage(f"{total_new} componentes separados em peças", 5000)
@@ -1380,7 +1396,7 @@ class MainWindow(QMainWindow):
         self.viewport.show_contour("hover", None)
         self._contour_step_msg()
         painter = self._painter
-        if painter is not None and getattr(painter, "_V", None) is None:
+        if painter is not None and not getattr(painter, "_arrays_ready", False):
             # prepara os dados do contorno em segundo plano, antes do primeiro uso
             run_task(painter._arrays, on_done=lambda *_: None, on_error=lambda *_: None)
 
@@ -1837,7 +1853,10 @@ class MainWindow(QMainWindow):
             event.acceptProposedAction()
 
     def dropEvent(self, event):
-        path = event.mimeData().urls()[0].toLocalFile()
+        urls = event.mimeData().urls()
+        path = urls[0].toLocalFile() if urls else ""
+        if not path or not os.path.isfile(path):
+            return
         if path.lower().endswith(PROJECT_EXT) or not self.doc.parts:
             self.open_path(path)
         else:

@@ -12,6 +12,8 @@ from __future__ import annotations
 
 from collections import deque
 
+import threading
+
 import numpy as np
 import trimesh
 from scipy.sparse import coo_matrix
@@ -140,20 +142,30 @@ class Painter:
 
     # ------------------------------------------------------------ contorno
     def _arrays(self):
-        """Cópias simples dos dados da malha (no trimesh, cada acesso confere um hash: lento)."""
-        if getattr(self, "_V", None) is None:
+        """Cópias simples dos dados da malha (no trimesh, cada acesso confere um hash: lento).
+
+        Pode ser chamado por várias tarefas ao mesmo tempo (preparo em segundo plano e o
+        mouse): o trava garante que ninguém use os dados pela metade."""
+        if getattr(self, "_arrays_ready", False):
+            return
+        lock = self.__dict__.setdefault("_arrays_lock", threading.Lock())
+        with lock:
+            if getattr(self, "_arrays_ready", False):
+                return
             m = self.mesh
-            self._V = np.asarray(m.vertices, float)
-            self._F = np.asarray(m.faces, np.int64)
-            self._area = np.asarray(m.area_faces, float)
-            self._diag = float(np.linalg.norm(m.extents))
-            F = self._F
-            nf, nv = len(F), len(self._V)
+            V = np.asarray(m.vertices, float)
+            F = np.asarray(m.faces, np.int64)
+            nf, nv = len(F), len(V)
             # vértice -> faces (para achar só as faces perto de um plano, sem olhar a malha toda)
             self._vf = coo_matrix((np.ones(3 * nf, np.int8), (F.ravel(), np.repeat(np.arange(nf), 3))),
                                   shape=(nv, nf)).tocsr()
-            e = self._V[F[:, [1, 2, 0]]] - self._V[F]
+            e = V[F[:, [1, 2, 0]]] - V[F]
             self._emax = float(np.sqrt((e ** 2).sum(axis=2)).max()) * 1.001
+            self._area = np.asarray(m.area_faces, float)
+            self._diag = float(np.linalg.norm(m.extents))
+            self._F = F
+            self._V = V
+            self._arrays_ready = True
 
     # ------------------------------------------------------------ contorno (corte reto)
     def plane_ring(self, face: int, point, width: float, axis=None, fixed: bool = False) -> Ring | None:
