@@ -86,7 +86,10 @@ def find_neck(m, lo, hi, cx, cy, z_min):
         if a <= 0:
             continue
         above, below = areas[i:].max(), areas[: i + 1].max()
-        if above < 1.8 * a or below < 1.5 * a:
+        # cabeça bem maior que a ligação (Funko: cabeça apoiada nos ombros, quase sem pescoço)
+        # aceita um tronco só um pouco mais largo que a ligação
+        need_below = 1.25 if above >= 2.5 * a else 1.5
+        if above < 1.8 * a or below < need_below * a:
             continue
         if best is None or a < best[0]:
             best = (a, float(z), above)
@@ -232,10 +235,20 @@ def propose(mesh: trimesh.Trimesh) -> Segmentation:
             breg = sorted(section_regions(cs_band), key=lambda r: -r.area())
             if not breg:
                 continue
-            cs_full, _ = local_section(m, origin, normal)
+            cs_full, frame = local_section(m, origin, normal)
             full = section_regions(cs_full)
             pick = max(full, key=lambda r: (r ^ breg[0]).area(), default=None)
             if pick is None or (pick ^ breg[0]).area() < 0.5 * breg[0].area():
+                continue
+            # o plano do ombro não pode atravessar a cabeça nem descer até as pernas/pés: se a
+            # seção dele está ligada a isso, aqui não dá para separar só o braço (melhor não
+            # propor do que fatiar a cabeça e as pernas em faixas)
+            b = pick.bounds()
+            corners = np.array([[b[0], b[1], 0, 1], [b[2], b[1], 0, 1], [b[0], b[3], 0, 1], [b[2], b[3], 0, 1]])
+            zs_pick = (frame @ corners.T)[2]
+            if zs_pick.max() > z_top + 0.03 * H or zs_pick.min() < z_floor + 0.08 * H:
+                notes.append(f"{name}: colado à cabeça ou às pernas; não separei automaticamente. "
+                             "Pinte-o se quiser.")
                 continue
             slabs.append(Slab(origin, normal, pick, name, None))
     else:

@@ -267,3 +267,23 @@ def test_contour_fixed_horizontal_direction():
     t = np.array([0.0, np.sin(0.3), np.cos(0.3)])
     c = at([5.0, 0, 15.0], t)
     assert c is not None and np.abs((c.segments.reshape(-1, 3) - c.origin) @ t).max() < 1e-6
+
+
+def test_wide_head_is_not_sliced():
+    """Cabeça larga apoiada nos ombros: acha a cabeça e nunca fatia cabeça/pernas pelo plano do ombro."""
+    from partsmaker3d.segmentation.labels import paint_mesh
+    m = paint_mesh(mt.funko_wide_head())
+    seg = propose(m)
+    c = m.triangles_center
+    names = [p.name for p in seg.parts]
+    assert "Cabeça" in names
+    head = seg.labels == names.index("Cabeça")
+    assert c[head][:, 2].min() > 40  # a cabeça inteira, sem pedaços do tronco
+    assert (c[:, 2] > 50)[~head].sum() == 0  # nada acima do queixo fica fora da cabeça
+    for i, n in enumerate(names):
+        if n.startswith("Braço"):
+            z = c[seg.labels == i][:, 2]
+            assert z.max() < 46 and z.min() > 10  # braço é só o braço (não a lateral da cabeça)
+        if n.startswith("Perna"):
+            x = c[seg.labels == i][:, 0]
+            assert np.ptp(x) < 20  # perna inteira, sem faixas verticais

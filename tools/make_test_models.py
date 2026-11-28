@@ -73,6 +73,22 @@ def funko_character(height_mm: float = 100.0) -> trimesh.Trimesh:
     return mesh
 
 
+def funko_wide_head() -> trimesh.Trimesh:
+    """Funko com a cabeça larga apoiada nos ombros (quase sem pescoço) e uma maçã na mão."""
+    parts = [
+        _ellipsoid((24, 20, 22), (0, 0, 64)),
+        _ellipsoid((14, 10, 16), (0, 0, 34)),
+        _capsule(4.5, 18, (-16, 0, 30), axis=(-0.25, 0, -1)),
+        _capsule(4.5, 18, (16, 0, 30), axis=(0.25, 0, -1)),
+        _ellipsoid((5, 5, 4), (18, -6, 21)),
+        _capsule(6, 14, (-7, 0, 12)), _capsule(6, 14, (7, 0, 12)),
+        _ellipsoid((7, 11, 4), (-8, -3, 3)), _ellipsoid((7, 11, 4), (8, -3, 3)),
+    ]
+    mesh = union(parts)
+    mesh.apply_translation([0, 0, -mesh.bounds[0][2]])
+    return mesh
+
+
 def funko_hair_base(height_mm: float = 100.0) -> trimesh.Trimesh:
     """Personagem estilo Funko difícil de separar com plano: o cabelo desce ao lado do
     pescoço até perto dos ombros, a mão segura um vaso e os pés estão colados numa base."""
