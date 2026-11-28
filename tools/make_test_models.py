@@ -7,6 +7,8 @@ Cria:
                             Y para cima e sem unidade (≈2 de altura), como sai do Hunyuan3D
   boneco_com_defeitos.stl   o mesmo boneco em mm com buracos, faces invertidas e duplicadas
   pecas_separadas.obj       boneco com acessório e base como componentes desconectados
+  funko_cabelo_base.stl     estilo Funko: cabeça grande, cabelo descendo até os ombros,
+                            vaso na mão e base colada nos pés (tudo numa malha só)
 """
 from __future__ import annotations
 
@@ -71,6 +73,81 @@ def funko_character(height_mm: float = 100.0) -> trimesh.Trimesh:
     return mesh
 
 
+def funko_wide_head() -> trimesh.Trimesh:
+    """Funko com a cabeça larga apoiada nos ombros (quase sem pescoço) e uma maçã na mão."""
+    parts = [
+        _ellipsoid((24, 20, 22), (0, 0, 64)),
+        _ellipsoid((14, 10, 16), (0, 0, 34)),
+        _capsule(4.5, 18, (-16, 0, 30), axis=(-0.25, 0, -1)),
+        _capsule(4.5, 18, (16, 0, 30), axis=(0.25, 0, -1)),
+        _ellipsoid((5, 5, 4), (18, -6, 21)),
+        _capsule(6, 14, (-7, 0, 12)), _capsule(6, 14, (7, 0, 12)),
+        _ellipsoid((7, 11, 4), (-8, -3, 3)), _ellipsoid((7, 11, 4), (8, -3, 3)),
+    ]
+    mesh = union(parts)
+    mesh.apply_translation([0, 0, -mesh.bounds[0][2]])
+    return mesh
+
+
+def funko_hair_base(height_mm: float = 100.0) -> trimesh.Trimesh:
+    """Personagem estilo Funko difícil de separar com plano: o cabelo desce ao lado do
+    pescoço até perto dos ombros, a mão segura um vaso e os pés estão colados numa base."""
+    parts = [
+        _ellipsoid((24, 21, 22), (0, 0, 78)),            # cabeça
+        _ellipsoid((26, 22, 20), (0, 3, 84)),            # cabelo (calota)
+        _capsule(5.5, 20, (-20, 4, 62), axis=(0.1, 0, 1)),   # mecha direita (desce até o ombro)
+        _capsule(5.5, 20, (20, 4, 62), axis=(-0.1, 0, 1)),   # mecha esquerda
+        _capsule(6.5, 6, (0, 0, 54)),                    # pescoço
+        _ellipsoid((14, 10, 17), (0, 0, 38)),           # tronco
+        _capsule(4.2, 15, (-18, -2, 37), axis=(-0.5, -0.2, -1)),  # braço direito (vaso)
+        _capsule(4.2, 16, (18, 0, 37), axis=(0.45, 0, -1)),       # braço esquerdo
+        _capsule(5.5, 12, (-6.5, 0, 17)),                # perna direita
+        _capsule(5.5, 12, (6.5, 0, 17)),                 # perna esquerda
+        _ellipsoid((3.5, 2.5, 4), (-9, -20, 80)),        # olhos
+        _ellipsoid((3.5, 2.5, 4), (9, -20, 80)),
+    ]
+    vase = trimesh.creation.cylinder(radius=5.0, height=9, sections=48)
+    vase.apply_translation((-23, -6, 27))
+    base = trimesh.creation.cylinder(radius=24, height=4, sections=96)
+    base.apply_translation((0, 0, 7.5))
+    parts += [vase, base]
+    acc = _to_manifold(parts[0])
+    for p in parts[1:]:
+        acc = acc + _to_manifold(p)
+    mesh = _from_manifold(acc)
+    mesh.apply_translation([0, 0, -mesh.bounds[0][2]])
+    mesh.apply_scale(height_mm / mesh.extents[2])
+    return mesh
+
+
+def funko_hair_fused_groups() -> dict[str, list[trimesh.Trimesh]]:
+    """Primitivas de um personagem com o cabelo COLADO nos ombros e nas costas, agrupadas
+    pela parte que o usuário pintaria (cabeça com cabelo, corpo com braços e vaso, pernas, base).
+    Aqui a fronteira cabeça/corpo não é um anel plano no pescoço."""
+    vase = trimesh.creation.cylinder(radius=5.0, height=9, sections=48)
+    vase.apply_translation((-23, -6, 27))
+    base = trimesh.creation.cylinder(radius=24, height=4, sections=96)
+    base.apply_translation((0, 0, 7.5))
+    return {
+        "Cabeça": [_ellipsoid((24, 21, 22), (0, 0, 78)), _ellipsoid((26, 22, 20), (0, 3, 84)),
+                   _capsule(5.5, 22, (-19, 4, 58), axis=(0.1, 0, 1)), _capsule(5.5, 22, (19, 4, 58), axis=(-0.1, 0, 1)),
+                   _ellipsoid((18, 7, 16), (0, 11, 60)),  # cabelo de trás, colado na nuca e nas costas
+                   _ellipsoid((3.5, 2.5, 4), (-9, -20, 80)), _ellipsoid((3.5, 2.5, 4), (9, -20, 80))],
+        "Corpo": [_capsule(6.5, 6, (0, 0, 54)), _ellipsoid((14, 10, 17), (0, 0, 38)),
+                  _capsule(4.2, 15, (-18, -2, 37), axis=(-0.5, -0.2, -1)),
+                  _capsule(4.2, 16, (18, 0, 37), axis=(0.45, 0, -1)), vase],
+        "Pernas": [_capsule(5.5, 12, (-6.5, 0, 17)), _capsule(5.5, 12, (6.5, 0, 17))],
+        "Base": [base],
+    }
+
+
+def union(parts) -> trimesh.Trimesh:
+    acc = _to_manifold(parts[0])
+    for p in parts[1:]:
+        acc = acc + _to_manifold(p)
+    return _from_manifold(acc)
+
+
 def damaged(mesh: trimesh.Trimesh, seed: int = 3) -> trimesh.Trimesh:
     rng = np.random.default_rng(seed)
     faces = mesh.faces.copy()
@@ -107,6 +184,7 @@ def main(dest: str) -> None:
     base.apply_translation([0, 0, -2.5])
     combined = trimesh.util.concatenate([boneco, sword, base])
     combined.export(os.path.join(dest, "pecas_separadas.obj"))
+    funko_hair_base(100.0).export(os.path.join(dest, "funko_cabelo_base.stl"))
     print("Modelos gerados em", os.path.abspath(dest))
 
 

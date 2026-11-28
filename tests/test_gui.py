@@ -9,7 +9,7 @@ pytest.importorskip("pytestqt")
 if not os.environ.get("DISPLAY") and os.name != "nt":
     pytest.skip("sem display", allow_module_level=True)
 
-from PySide6.QtCore import QThreadPool  # noqa: E402
+from PySide6.QtCore import QThreadPool, Qt  # noqa: E402
 
 from partsmaker3d.interface.main_window import MainWindow  # noqa: E402
 from partsmaker3d.project.operations import ImportOptions  # noqa: E402
@@ -46,7 +46,7 @@ def test_full_flow(win, qtbot, models, tmp_path):
     assert np.isclose(win.doc.parts[0].extents[2], 100)
     assert "pronta" in win.lbl_state.text()
     assert win.a_export.isEnabled() and win.a_undo.isEnabled()
-    assert not win.a_connectors.isEnabled()  # etapa futura: visível porém desativada
+    assert win.a_connectors.isEnabled()
 
     # importar um segundo modelo (com defeitos) no mesmo projeto: correção automática
     win.ask_import_options = lambda r, reps: ImportOptions()
@@ -97,7 +97,7 @@ def test_click_selects_part(win, qtbot, models):
 
 
 def test_cut_mode_flow(win, qtbot, models):
-    from partsmaker3d.cutting.plane_cut import CutPlane, PlaneControls
+    from partsmaker3d.cutting.plane_cut import PlaneControls
 
     win.ask_import_options = lambda r, reps: ImportOptions(y_up_to_z_up=True, target_height_mm=100)
     win.show_cut_notes = lambda notes: None
@@ -153,3 +153,276 @@ def test_cut_open_mesh_offers_repair(win, qtbot, tmp_path):
     wait_idle(qtbot, win)
     assert asked and len(win.doc.parts) == 2
     assert all(p.mesh.is_watertight for p in win.doc.parts)
+
+
+def test_connector_flow(win, qtbot, models, tmp_path):
+    from partsmaker3d.cutting.plane_cut import PlaneControls
+
+    win.ask_import_options = lambda r, reps: ImportOptions(y_up_to_z_up=True, target_height_mm=100)
+    win.show_cut_notes = lambda notes: None
+    win.open_model(str(models / "boneco_teste.glb"))
+    wait_idle(qtbot, win)
+    win.start_cut()
+    win.cut_panel.set_controls(PlaneControls("z", 53.0))
+    win.cut_panel._emit()
+    win.confirm_cut()
+    wait_idle(qtbot, win)
+    vol_before = sorted(p.mesh.volume for p in win.doc.parts)
+
+    win.start_connectors()
+    wait_idle(qtbot, win)
+    assert win.conn_dock.isVisible() and not win.a_export.isEnabled()
+    assert win.conn_panel.suggestions.count() >= 2
+    assert win.conn_panel.suggestions.item(0).text().startswith("★")
+    qtbot.waitUntil(lambda: bool(win.viewport._preview_names), timeout=3000)  # prévia desenhada
+    assert win.conn_panel.apply_btn.isEnabled() is False  # precisa validar antes
+
+    # vistas de montagem (só visual)
+    win.toggle_section(True)
+    win.toggle_explode(True)
+    win.toggle_explode(False)
+    win.toggle_section(False)
+
+    jid0 = win.doc.state.valid_joints()[0]["id"]
+    assert win.conn_panel.checked_joints() == [jid0]  # marcada por padrão
+    win.build_connectors()
+    wait_idle(qtbot, win)
+    assert win.conn_panel.apply_btn.isEnabled(), win.conn_panel.checks.text()
+    win.apply_connectors()
+    assert win.doc.state.valid_joints()[0]["encaixe"] is not None
+    vol_after = sorted(p.mesh.volume for p in win.doc.parts)
+    assert vol_after != vol_before
+    assert all(p.mesh.is_watertight for p in win.doc.parts)
+
+    # trocar o tipo sem refazer o corte
+    win.conn_panel.suggestions.setCurrentRow(1)
+    qtbot.waitUntil(lambda: win.conn_panel.checked_joints() == [jid0], timeout=3000)  # trocar o tipo marca
+    win.build_connectors()
+    wait_idle(qtbot, win)
+    win.apply_connectors()
+    assert len(win.doc.parts) == 2
+
+    win.remove_connectors(win.doc.state.valid_joints()[0]["id"])
+    wait_idle(qtbot, win)
+    assert win.doc.state.valid_joints()[0]["encaixe"] is None
+    assert np.allclose(sorted(p.mesh.volume for p in win.doc.parts), vol_before)
+    win.close_connectors()
+    assert not win.conn_dock.isVisible() and win.a_export.isEnabled()
+    win.undo()  # desfaz a remoção: volta o encaixe
+    assert win.doc.state.valid_joints()[0]["encaixe"] is not None
+
+
+def test_connectors_need_a_cut(win, qtbot, models, monkeypatch):
+    from PySide6.QtWidgets import QMessageBox
+    shown = []
+    monkeypatch.setattr(QMessageBox, "information", lambda *a, **k: shown.append(a))
+    win.ask_import_options = lambda r, reps: ImportOptions()
+    win.open_model(str(models / "boneco_teste.glb"))
+    wait_idle(qtbot, win)
+    win.start_connectors()
+    assert shown and not win.conn_dock.isVisible()
+
+
+def test_profiles_dialog_and_calibration(win, tmp_path):
+    from partsmaker3d.connectors.tolerance import load_profiles
+    from partsmaker3d.interface.dialogs import ProfilesDialog
+    import trimesh
+    dlg = ProfilesDialog(win)
+    dlg.add_profile()
+    dlg.table.item(dlg.table.rowCount() - 1, 1).setText("0,22")
+    dlg.save()
+    mine = [p for p in load_profiles() if p.name.startswith("Meu perfil")]
+    assert mine and abs(mine[0].slide_clearance - 0.22) < 1e-9
+    paths = ProfilesDialog(win).export_calibration(str(tmp_path))
+    assert len(paths) == 2 and all(trimesh.load(p).is_watertight for p in paths)
+
+
+def test_parts_mode_flow(win, qtbot, models):
+    win.ask_import_options = lambda r, reps: ImportOptions()
+    win.open_model(str(models / "funko_cabelo_base.stl"))
+    wait_idle(qtbot, win)
+    assert win.a_parts.isEnabled()
+    win.start_parts()
+    wait_idle(qtbot, win)
+    assert win.seg_dock.isVisible() and win.viewport.in_paint_mode and not win.a_export.isEnabled()
+    seg = win._painter.seg
+    names = [p.name for p in seg.parts]
+    ai_on = __import__("partsmaker3d.segmentation.sam", fromlist=["x"]).available()
+    # com a IA: peças como o Fernando monta (braços no corpo, pernas juntas)
+    expected = ("Cabeça", "Corpo", "Pernas", "Base") if ai_on else \
+        ("Cabeça", "Corpo", "Braço direito", "Braço esquerdo", "Base")
+    for n in expected:
+        assert n in names
+    assert win.seg_panel.parts.count() == len(names)
+
+    # nova cor "Vaso": pinta com o pincel no vaso (na mão direita, lado -X)
+    mesh = win._painter.mesh
+    c = mesh.triangles_center
+    lo, hi = mesh.bounds
+    vase = np.nonzero((c[:, 0] < lo[0] + 0.07 * (hi[0] - lo[0])) & (c[:, 2] < lo[2] + 0.4 * (hi[2] - lo[2])))[0]
+    assert len(vase)
+    win.seg_panel.parts.setCurrentRow(0)
+    win._seg_add_part()
+    new = win.seg_panel.current_part()
+    assert seg.parts[new].name.startswith("Parte")
+    win._seg_rename_part(new, "Vaso")
+    win._painter.begin_stroke()
+    win._apply_paint(vase)
+    win._paint_release()
+    assert (seg.labels == new).sum() == len(vase)
+    # desfazer / refazer a pincelada
+    win._seg_history(undo=True)
+    assert (win._painter.seg.labels == new).sum() == 0
+    win._seg_history(undo=False)
+    assert (win._painter.seg.labels == new).sum() == len(vase)
+
+    # ferramentas reais: pincel no centro da tela e retângulo
+    win.seg_panel.set_tool("pincel")
+    w, h = win.viewport.plotter.renderer.GetSize()
+    face, pt = win.viewport.pick_paint(w // 2, h // 2)
+    assert face is not None
+    before = win._painter.seg.labels.copy()
+    win.seg_panel.parts.setCurrentRow(new)
+    win._paint_press(face, pt)
+    win._paint_release()
+    assert (win._painter.seg.labels != before).any()
+    win._seg_history(undo=True)
+    win._paint_polygon([(w // 2 - 20, h // 2 - 20), (w // 2 + 20, h // 2 - 20), (w // 2 + 20, h // 2 + 20),
+                        (w // 2 - 20, h // 2 + 20)])
+    assert (win._painter.seg.labels != before).any()
+    win._seg_history(undo=True)
+
+    # cliques seguidos com o pincel inteligente (soltura perdida) não travam o cursor
+    win.seg_panel.set_tool("inteligente")
+    iren = win.viewport.plotter.iren.interactor
+    def ev(name, x, y):
+        iren.SetEventInformation(x, y, 0, 0, chr(0), 1 if name == "LeftButtonPressEvent" else 0, None)
+        iren.InvokeEvent(name)
+    ev("LeftButtonPressEvent", w // 2, h // 2)
+    ev("LeftButtonPressEvent", w // 2, h // 2)  # segundo clique sem a soltura do primeiro
+    ev("LeftButtonReleaseEvent", w // 2, h // 2)
+    assert win.viewport._stroke is None
+    assert iren.GetInteractorStyle() is win.viewport._paint_style  # o duplo clique não troca o pincel
+    for dx in (0, 15):
+        ev("MouseMoveEvent", w // 2 + dx, h // 2)
+        win.viewport._paint_tick()
+    p0 = np.array(win.viewport._cursor_actor.GetPosition())
+    ev("MouseMoveEvent", w // 2 - 15, h // 2 + 10)
+    win.viewport._paint_tick()
+    assert not np.allclose(p0, win.viewport._cursor_actor.GetPosition())  # o cursor segue o mouse
+    while win._painter.undo_stack and (win._painter.seg.labels != before).any():
+        win._seg_history(undo=True)
+
+    # ferramenta Contorno: o contorno aparece ao passar o mouse; clique marca o limite; Esc cancela
+    win.seg_panel.set_tool("contorno")
+    assert win.seg_panel.contour_tip.isVisible()
+    face, pt = win.viewport.pick_paint(w // 2, h // 2)
+    win._contour_hover(face, pt)
+    qtbot.waitUntil(lambda: win._contour_last is not None, timeout=20000)
+    if win._contour_last[1] is not None:
+        assert "contour-hover" in win.viewport.plotter.actors
+        win._paint_press(face, pt)
+        qtbot.waitUntil(lambda: not win._contour_working, timeout=20000)
+        assert win._contour_pin is not None and "contour-pin" in win.viewport.plotter.actors
+        assert "Passo 2" in win.seg_panel.contour_msg.text()
+        # segundo clique: outro limite horizontal, um pouco abaixo; pinta ou avisa (nunca fica mudo)
+        c0 = win._contour_pin
+        before2 = win._painter.seg.labels.copy()
+        p2 = c0.origin - np.array([0, 0, 0.08 * win._painter._diag])
+        _, f2 = win._painter.tree.query(p2)
+        pt2 = win._painter.centers[f2]
+        win._contour_last = None
+        win._paint_press(int(f2), pt2)
+        qtbot.waitUntil(lambda: not win._contour_working, timeout=20000)
+        msg = win.seg_panel.contour_msg.text()
+        assert (win._painter.seg.labels != before2).any() or "⚠" in msg
+        win._contour_reset()
+        assert win._contour_pin is None and "contour-pin" not in win.viewport.plotter.actors
+        assert "Passo 1" in win.seg_panel.contour_msg.text()
+        # a linha padrão é horizontal: todos os pontos na mesma altura
+        assert abs(c0.normal[2]) > 0.999
+        # trocar a direção/inclinação recalcula a linha sob o mouse
+        win.seg_panel.contour_tilt.setValue(20)
+        qtbot.waitUntil(lambda: win._contour_last is not None and not win._contour_busy, timeout=20000)
+        if win._contour_last[1] is not None:
+            assert abs(win._contour_last[1].normal[2]) < 0.99
+        win.seg_panel.contour_tilt.setValue(0)
+    # pela tela: o movimento do mouse gera o pedido de contorno
+    ev("MouseMoveEvent", w // 2 + 5, h // 2)
+    win.viewport._paint_tick()
+    wait_idle(qtbot, win)
+    win.seg_panel.set_tool("pincel")
+    assert not win.seg_panel.contour_tip.isVisible() and win._contour_last is None
+
+    # cancelar não muda nada
+    saved_labels = win._painter.seg.labels.copy()
+    win.cancel_parts()
+    assert len(win.doc.parts) == 1 and not win.viewport.in_paint_mode
+    del saved_labels
+
+    # de novo, com a cor do vaso, e separa
+    win.start_parts()
+    wait_idle(qtbot, win)
+    seg = win._painter.seg
+    idx = seg.add_part("Vaso")
+    win._painter.begin_stroke()
+    win._painter.paint(vase, idx)
+    win.ask_split_notes = lambda notes: True
+    win.seg_panel.then_connectors.setChecked(True)
+    win.confirm_parts()
+    wait_idle(qtbot, win)
+    names = [p.name for p in win.doc.parts]
+    assert "Cabeça" in names and "Vaso" in names and "Base" in names
+    assert all(p.mesh.is_watertight for p in win.doc.parts)
+    # com a IA são menos peças (braços no corpo, pernas juntas): cabeça, pernas, base e vaso
+    assert len(win.doc.state.valid_joints()) >= (4 if ai_on else 5)
+    assert win.conn_dock.isVisible()
+
+    # encaixes em várias ligações de uma vez; o usuário escolhe quais
+    joints = win.doc.state.valid_joints()
+    checked = win.conn_panel.checked_joints()
+    assert len(checked) >= 3, checked
+    skip = checked[0]
+    lst = win.conn_panel.joints  # como o usuário: clica na caixinha
+    lst.item(win.conn_panel._joint_ids.index(skip)).setCheckState(Qt.Unchecked)
+    assert skip not in win.conn_panel.checked_joints()
+    want = win.conn_panel.checked_joints()
+    win.build_connectors()
+    wait_idle(qtbot, win)
+    assert win.conn_panel.apply_btn.isEnabled(), win.conn_panel.checks.text()
+    ok = win._conn_build[3]
+    assert len(ok) >= 2
+    win.apply_connectors()
+    done = {j["id"] for j in win.doc.state.valid_joints() if j.get("encaixe")}
+    assert done == set(ok) and skip not in done
+    assert all(p.mesh.is_watertight for p in win.doc.parts)
+    assert len(win.doc.parts) == len({j["a"] for j in joints} | {j["b"] for j in joints})
+    win.undo()  # um único passo desfaz todas
+    assert not any(j.get("encaixe") for j in win.doc.state.valid_joints())
+    del want
+    win.close_connectors()
+    win.undo()
+    assert len(win.doc.parts) == 1
+
+
+@pytest.mark.skipif(not __import__("partsmaker3d.segmentation.sam", fromlist=["x"]).available(),
+                    reason="modelo da IA não instalado (assets/models)")
+def test_parts_ai_click(win, qtbot, models):
+    win.ask_import_options = lambda r, reps: ImportOptions()
+    win.open_model(str(models / "funko_cabelo_base.stl"))
+    wait_idle(qtbot, win)
+    win.start_parts()
+    wait_idle(qtbot, win)
+    assert getattr(win._painter, "ai", None) is not None
+    assert win.seg_panel.tool_buttons["ia"].isVisibleTo(win.seg_panel)
+    win.seg_panel.set_tool("ia")
+    mesh = win._painter.mesh
+    face = int(np.argmax(mesh.triangles_center[:, 2]))  # topo da cabeça
+    win._seg_add_part()
+    new = win.seg_panel.current_part()
+    win._paint_press(face, mesh.triangles_center[face])
+    qtbot.waitUntil(lambda: not win._ai_working, timeout=60000)
+    got = win._painter.seg.labels == new
+    assert got[face] and 0 < got.sum() < 0.7 * len(got)
+    win._seg_history(undo=True)
+    assert (win._painter.seg.labels == new).sum() == 0

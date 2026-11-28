@@ -48,6 +48,7 @@ class Part:
     visible: bool = True
     source: str = "importação"
     id: str = field(default_factory=new_id)
+    base_mesh: trimesh.Trimesh | None = None  # malha sem encaixes (None = sem encaixes)
 
     def with_(self, **changes) -> "Part":
         return replace(self, **changes)
@@ -67,6 +68,14 @@ class DocState:
 
     parts: tuple[Part, ...] = ()
     cuts: tuple[dict, ...] = ()  # cortes aplicados (entram no desfazer/refazer)
+    joints: tuple[dict, ...] = ()  # pares de peças criados por cortes, com seus encaixes
+
+    def with_joints(self, joints) -> "DocState":
+        return replace(self, joints=tuple(joints))
+
+    def valid_joints(self) -> list[dict]:
+        ids = {p.id for p in self.parts}
+        return [j for j in self.joints if j["a"] in ids and j["b"] in ids]
 
     def with_cuts(self, cuts) -> "DocState":
         return replace(self, cuts=tuple(cuts))

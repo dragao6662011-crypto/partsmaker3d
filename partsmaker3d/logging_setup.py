@@ -21,8 +21,9 @@ def setup_logging(level: int = logging.INFO) -> str:
     root = logging.getLogger()
     root.setLevel(level)
     root.addHandler(handler)
-    console = logging.StreamHandler()
-    console.setLevel(logging.WARNING)
-    root.addHandler(console)
+    if sys.stderr is not None:  # no executável sem console não há stderr
+        console = logging.StreamHandler()
+        console.setLevel(logging.WARNING)
+        root.addHandler(console)
     logging.getLogger("trimesh").setLevel(logging.WARNING)
     return path

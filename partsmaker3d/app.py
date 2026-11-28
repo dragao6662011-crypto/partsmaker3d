@@ -12,6 +12,9 @@ def main(argv=None) -> int:
     from .logging_setup import setup_logging
 
     setup_logging()
+    if "--autoteste" in argv:
+        from .selftest import run
+        return run(window_test="--sem-janela" not in argv)
     from PySide6.QtWidgets import QApplication
 
     from . import APP_NAME
@@ -33,4 +36,10 @@ def main(argv=None) -> int:
         sys.__excepthook__(exc_type, exc, tb)
 
     sys.excepthook = excepthook
-    return app.exec()
+    code = app.exec()
+    # libera a janela (e as malhas/cortes do manifold3d) antes de o Python encerrar
+    win.deleteLater()
+    del win
+    import gc
+    gc.collect()
+    return code

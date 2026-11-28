@@ -14,7 +14,7 @@ import numpy as np
 from ..core import transform as tf
 from ..core.mesh_import import ImportResult
 from ..core.mesh_repair import RepairOptions, RepairResult, repair_mesh
-from ..core.part import Part, palette_color
+from ..core.part import Part, new_id, palette_color
 from ..core.units import Unit
 from ..cutting.component_detection import split_components
 from .document import Document
@@ -36,7 +36,8 @@ class ImportOutcome:
     scale_factor: float
 
 
-def prepare_import(result: ImportResult, options: ImportOptions, color_offset: int = 0) -> ImportOutcome:
+def prepare_import(result: ImportResult, options: ImportOptions, color_offset: int = 0,
+                   reports=None) -> ImportOutcome:
     """Executa o pipeline de importação sobre cópias (pesado: rodar em segundo plano)."""
     meshes = [(m.name, m.mesh) for m in result.meshes]
     factor = options.file_unit.to_mm
@@ -54,7 +55,9 @@ def prepare_import(result: ImportResult, options: ImportOptions, color_offset: i
     parts = []
     for i, (name, mesh) in enumerate(meshes):
         if options.repair:
-            rr = repair_mesh(mesh, options.repair_options, name)
+            # o relatório da leitura vale se a malha não foi girada nem escalada
+            before = reports[i] if reports is not None and mesh is result.meshes[i].mesh else None
+            rr = repair_mesh(mesh, options.repair_options, name, before)
             repairs.append(rr)
             mesh = rr.mesh
         parts.append(Part(name=name, mesh=mesh, color=palette_color(color_offset + i), source="importação"))
@@ -98,9 +101,9 @@ def apply_repairs(doc: Document, parts, repairs: list[RepairResult]) -> int:
     changed = {p.id: r for p, r in zip(parts, repairs) if r.changed}
     if not changed:
         return 0
-    state = doc.state
+    state = doc.state.with_joints(_drop_joints(doc.state, changed))
     for pid, rr in changed.items():
-        state = state.replace_part(pid, state.part(pid).with_(mesh=rr.mesh))
+        state = state.replace_part(pid, state.part(pid).with_(mesh=rr.mesh, base_mesh=None))
     doc.apply(
         "Corrigir malha" if len(changed) == 1 else f"Corrigir {len(changed)} malhas",
         state,
@@ -132,15 +135,57 @@ def split_part_components(doc: Document, part_id: str) -> int:
     return len(pieces)
 
 
-def _transform_parts(doc: Document, part_ids, label: str, fn, details=None) -> None:
+def _drop_joints(state, part_ids) -> tuple:
+    """Remove juntas que envolvem as peças e "congela" os encaixes já aplicados nelas."""
     ids = set(part_ids)
-    parts = [p.with_(mesh=fn(p.mesh)) if p.id in ids else p for p in doc.parts]
-    doc.apply(label, doc.state.with_parts(parts), details)
+    joints = [j for j in state.joints if j["a"] not in ids and j["b"] not in ids]
+    return joints
+
+
+def _transform_parts(doc: Document, part_ids, label: str, matrix, details=None, rigid: bool = True) -> None:
+    """Aplica uma transformação afim às peças. Encaixes acompanham transformações
+    rígidas (girar/mover) quando as duas peças da junta são transformadas juntas;
+    nos outros casos os encaixes ficam incorporados à malha (não editáveis)."""
+    ids = set(part_ids)
+    m = np.asarray(matrix, float)
+    keep_joints, baked = [], set()
+    for j in doc.state.joints:
+        inside = (j["a"] in ids) + (j["b"] in ids)
+        if inside == 0:
+            keep_joints.append(j)
+        elif inside == 2 and rigid:
+            o = m @ np.append(np.asarray(j["plano"]["origem"], float), 1.0)
+            n = m[:3, :3] @ np.asarray(j["plano"]["normal"], float)
+            n = n / np.linalg.norm(n)
+            keep_joints.append({**j, "plano": {"origem": [float(x) for x in o[:3]],
+                                               "normal": [float(x) for x in n]}})
+        else:
+            baked.update((j["a"], j["b"]))
+    parts = []
+    for p in doc.parts:
+        if p.id in ids:
+            base = None if (p.base_mesh is None or p.id in baked or not rigid) else tf.rotated(p.base_mesh, m)
+            p = p.with_(mesh=tf.rotated(p.mesh, m), base_mesh=base)
+        elif p.id in baked:
+            p = p.with_(base_mesh=None)
+        parts.append(p)
+    doc.apply(label, doc.state.with_parts(parts).with_joints(keep_joints), details)
+
+
+def _scale_matrix(factor: float, about=None) -> np.ndarray:
+    m = np.eye(4) * factor
+    m[3, 3] = 1.0
+    if about is not None:
+        about = np.asarray(about, float)
+        m[:3, 3] = about - about * factor
+    return m
 
 
 def scale_uniform(doc: Document, part_ids, factor: float, about=None) -> None:
-    _transform_parts(doc, part_ids, f"Escala uniforme ×{factor:.4g}",
-                     lambda m: tf.scaled(m, factor, about), {"fator": factor})
+    if not np.isfinite(factor) or factor <= 0:
+        raise ValueError("O fator de escala precisa ser positivo.")
+    _transform_parts(doc, part_ids, f"Escala uniforme ×{factor:.4g}", _scale_matrix(factor, about),
+                     {"fator": factor}, rigid=False)
 
 
 def scale_to_height(doc: Document, part_ids, target_height_mm: float) -> float:
@@ -149,8 +194,8 @@ def scale_to_height(doc: Document, part_ids, target_height_mm: float) -> float:
     lo = np.min([p.bounds[0] for p in sel], axis=0)
     hi = np.max([p.bounds[1] for p in sel], axis=0)
     factor = tf.height_factor(float(hi[2] - lo[2]), target_height_mm)
-    _transform_parts(doc, ids, f"Definir altura {target_height_mm:g} mm",
-                     lambda m: tf.scaled(m, factor, lo), {"altura_mm": target_height_mm, "fator": factor})
+    _transform_parts(doc, ids, f"Definir altura {target_height_mm:g} mm", _scale_matrix(factor, lo),
+                     {"altura_mm": target_height_mm, "fator": factor}, rigid=False)
     return factor
 
 
@@ -163,17 +208,14 @@ def rotate(doc: Document, part_ids, axis: str, degrees: float) -> None:
     t1 = np.eye(4); t1[:3, 3] = -center
     t2 = np.eye(4); t2[:3, 3] = center
     m = t2 @ tf.rotation_about_axis(axis, degrees) @ t1
-    _transform_parts(doc, ids, f"Girar {degrees:g}° em {axis.upper()}",
-                     lambda mesh: tf.rotated(mesh, m), {"eixo": axis, "graus": degrees})
+    _transform_parts(doc, ids, f"Girar {degrees:g}° em {axis.upper()}", m, {"eixo": axis, "graus": degrees})
 
 
 def place_on_floor(doc: Document) -> None:
     bounds = doc.state.bounds()
     if bounds is None:
         return
-    m = tf.drop_to_floor_matrix(bounds)
-    _transform_parts(doc, [p.id for p in doc.parts], "Apoiar na mesa",
-                     lambda mesh: tf.rotated(mesh, m))
+    _transform_parts(doc, [p.id for p in doc.parts], "Apoiar na mesa", tf.drop_to_floor_matrix(bounds))
 
 
 def rename_part(doc: Document, part_id: str, name: str) -> None:
@@ -212,7 +254,8 @@ def delete_parts(doc: Document, part_ids) -> None:
     if not names:
         return
     doc.apply("Excluir " + (names[0] if len(names) == 1 else f"{len(names)} peças"),
-              doc.state.with_parts(p for p in doc.parts if p.id not in ids), {"pecas": names})
+              doc.state.with_parts(p for p in doc.parts if p.id not in ids)
+              .with_joints(_drop_joints(doc.state, ids)), {"pecas": names})
 
 
 def restore_original(doc: Document) -> None:
@@ -255,6 +298,164 @@ def apply_cut(doc: Document, part_id: str, result) -> tuple[str, str]:
         "resultado": [a.name, b.name],
         "verificacoes": {c.label: c.ok for c in result.checks},
     }
-    state = doc.state.with_parts(parts).with_cuts(list(doc.state.cuts) + [record])
+    joint = {"id": new_id(), "a": a.id, "b": b.id, "plano": result.plane.to_dict(), "encaixe": None}
+    state = (doc.state.with_parts(parts).with_cuts(list(doc.state.cuts) + [record])
+             .with_joints(_drop_joints(doc.state, [part_id]) + [joint]))
     doc.apply(f"Cortar {part.name}", state, {"corte": record})
     return a.id, b.id
+
+
+# ------------------------------------------------------------------ encaixes
+def joint_label(state, joint: dict) -> str:
+    a, b = state.part(joint["a"]), state.part(joint["b"])
+    return f"{a.name if a else '?'} ↔ {b.name if b else '?'}"
+
+
+def joint_base_meshes(state, joint: dict) -> dict:
+    out = {}
+    for pid in (joint["a"], joint["b"]):
+        p = state.part(pid)
+        out[pid] = p.base_mesh if p.base_mesh is not None else p.mesh
+    return out
+
+
+def analyze_joint(state, joint_id: str):
+    """FASE 1 (pesado: segundo plano). Analisa a superfície de contato sem os encaixes."""
+    from ..connectors.contact import analyze_contact
+    joint = next(j for j in state.joints if j["id"] == joint_id)
+    meshes = joint_base_meshes(state, joint)
+    return analyze_contact(meshes[joint["a"]], meshes[joint["b"]], joint["plano"]["origem"],
+                           joint["plano"]["normal"])
+
+
+def suggest_connectors(state, joint_id: str, analysis, base):
+    """Sugestões já testadas de verdade (pesado: segundo plano).
+
+    Cada sugestão geométrica é gerada e validada; as que reprovariam (por exemplo,
+    um pino reto entrando num braço inclinado e furando a parede) são descartadas.
+    """
+    from ..connectors.suggest import suggest
+    found, message = suggest(analysis, base)
+    ok = []
+    for s in found:
+        try:
+            if build_connectors(state, joint_id, s.config).valid:
+                ok.append(s)
+        except Exception:  # noqa: BLE001
+            continue
+    if found and not ok:
+        message = ("Nenhuma das opções passou na validação: a peça é fina ou inclinada demais neste ponto. "
+                   "Tente mover o corte para uma região mais grossa.")
+    for i, s in enumerate(ok):
+        s.recommended = i == 0
+    if ok and len(ok) < len(found):
+        ok[0].reason += " (Algumas opções foram descartadas porque enfraqueceriam a peça.)"
+    return ok, message
+
+
+def build_connectors(state, joint_id: str, config):
+    """FASES 3 e 4 (pesado): gera e valida, sem alterar o projeto."""
+    from ..connectors.builder import build_joint
+    joints = state.valid_joints()
+    joint = next(j for j in joints if j["id"] == joint_id)
+    bases = {}
+    for j in joints:
+        for pid in (j["a"], j["b"]):
+            p = state.part(pid)
+            bases[pid] = p.base_mesh if p.base_mesh is not None else p.mesh
+    return build_joint(bases, joints, joint, config)
+
+
+def state_with_connectors(state, joint_id: str, config, build):
+    """Novo estado com o resultado validado aplicado (sem tocar no histórico)."""
+    joints = [({**j, "encaixe": config.to_dict()} if j["id"] == joint_id else j) for j in state.joints]
+    for pid, mesh in build.meshes.items():
+        p = state.part(pid)
+        base = p.base_mesh if p.base_mesh is not None else p.mesh
+        state = state.replace_part(pid, p.with_(mesh=mesh, base_mesh=base))
+    return state.with_joints(joints)
+
+
+def apply_connectors(doc: Document, joint_id: str, config, build) -> None:
+    """Aplica um resultado já validado (aprovação do usuário)."""
+    if not build.valid:
+        raise ValueError("Os encaixes não passaram na validação e não foram aplicados.")
+    state = state_with_connectors(doc.state, joint_id, config, build)
+    joint = next(j for j in state.joints if j["id"] == joint_id)
+    kinds = ", ".join(sorted({c.kind for c in config.connectors}))
+    doc.apply(f"Encaixes em {joint_label(state, joint)}", state,
+              {"junta": joint_id, "tipos": kinds, "quantidade": len(config.connectors),
+               "perfil": config.profile, "folga_mm": config.clearance})
+
+
+def build_many(state, items):
+    """Gera e valida várias ligações em sequência (pesado: segundo plano).
+
+    Cada ligação aprovada entra no estado antes da próxima, porque uma peça pode ter
+    encaixes em mais de uma ligação (o corpo liga com cabeça, braços e pernas).
+    Devolve (estado final só com as aprovadas, {junta: resultado}).
+    """
+    results = {}
+    for jid, cfg in items:
+        build = build_connectors(state, jid, cfg)
+        results[jid] = build
+        if build.valid:
+            state = state_with_connectors(state, jid, cfg, build)
+    return state, results
+
+
+def apply_many(doc: Document, final_state, applied: list[str]) -> None:
+    """Aplica de uma vez (um passo do histórico) o estado gerado por ``build_many``."""
+    if not applied:
+        raise ValueError("Nenhuma ligação aprovada para aplicar.")
+    labels = [joint_label(final_state, next(j for j in final_state.joints if j["id"] == jid)) for jid in applied]
+    title = f"Encaixes em {labels[0]}" if len(labels) == 1 else f"Encaixes em {len(labels)} ligações"
+    doc.apply(title, final_state, {"ligacoes": labels})
+
+
+def remove_connectors(doc: Document, joint_id: str) -> None:
+    """Remove os encaixes de uma junta, reconstruindo as peças a partir da malha base."""
+    from ..connectors.builder import rebuild_manifold
+    from ..connectors.shapes import to_trimesh
+    state = doc.state
+    joints = [({**j, "encaixe": None} if j["id"] == joint_id else j) for j in state.joints]
+    joint = next(j for j in joints if j["id"] == joint_id)
+    valid = [j for j in joints if j["a"] in {p.id for p in state.parts} and j["b"] in {p.id for p in state.parts}]
+    for pid in (joint["a"], joint["b"]):
+        p = state.part(pid)
+        if p.base_mesh is None:
+            continue
+        still = any(j.get("encaixe") and pid in (j["a"], j["b"]) for j in valid)
+        if still:
+            mesh = to_trimesh(rebuild_manifold(p.base_mesh, pid, valid))
+            state = state.replace_part(pid, p.with_(mesh=mesh))
+        else:
+            state = state.replace_part(pid, p.with_(mesh=p.base_mesh, base_mesh=None))
+    doc.apply(f"Remover encaixes de {joint_label(state, joint)}", state.with_joints(joints))
+
+
+# ------------------------------------------------------------- separar em partes
+def apply_split(doc: Document, part_id: str, result) -> list[str]:
+    """Troca a peça pelas peças pintadas num único passo do histórico (Ctrl+Z desfaz tudo)."""
+    part = doc.state.part(part_id)
+    if part is None:
+        raise ValueError("Peça não encontrada")
+    if not result.valid:
+        raise ValueError("A separação não passou na verificação e não foi aplicada.")
+    new_parts, by_name = [], {}
+    for name, mesh, color in result.pieces:
+        p = Part(name=name, mesh=mesh, color=tuple(float(c) for c in color), source="separar em partes")
+        new_parts.append(p)
+        by_name[name] = p.id
+    parts = []
+    for p in doc.parts:
+        parts.extend(new_parts if p.id == part_id else [p])
+    joints = _drop_joints(doc.state, [part_id])
+    records = []
+    for a, b, plane in result.joints:
+        if a in by_name and b in by_name:
+            joints.append({"id": new_id(), "a": by_name[a], "b": by_name[b], "plano": plane, "encaixe": None})
+            records.append({"peca": part.name, "plano": plane, "resultado": [a, b], "modo": "partes pintadas"})
+    state = doc.state.with_parts(parts).with_cuts(list(doc.state.cuts) + records).with_joints(joints)
+    doc.apply(f"Separar {part.name} em partes", state, {"pecas": [n for n, _, _ in result.pieces]})
+    return [p.id for p in new_parts]

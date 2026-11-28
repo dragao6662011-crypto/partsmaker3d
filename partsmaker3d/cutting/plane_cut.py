@@ -132,8 +132,8 @@ def side_names(plane: CutPlane) -> tuple[str, str]:
 def _to_manifold(mesh: trimesh.Trimesh):
     if mf is None:
         raise CutError("A biblioteca manifold3d não está instalada (pip install manifold3d).")
-    m = mf.Manifold(mf.Mesh64(vert_properties=np.ascontiguousarray(mesh.vertices, dtype=np.float64),
-                              tri_verts=np.ascontiguousarray(mesh.faces, dtype=np.uint64)))
+    m = mf.Manifold(mf.Mesh64(vert_properties=np.array(mesh.vertices, dtype=np.float64, order="C", copy=True),
+                              tri_verts=np.array(mesh.faces, dtype=np.uint64, order="C", copy=True)))
     status = m.status()
     if status != mf.Error.NoError or m.is_empty():
         raise CutError(
