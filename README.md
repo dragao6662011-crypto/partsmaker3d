@@ -144,7 +144,19 @@ para a cor em volta. Uma mancha pintada em cima da superfície (no meio do rosto
 peça, e o programa avisa antes de separar. O **Corte por plano** continua disponível
 para cortes retos.
 
-## Como executar no Windows 10/11
+## Baixar e usar no Windows 10/11 (sem instalar Python)
+
+1. Abra a página de [versões para download](https://github.com/dragao6662011-crypto/partsmaker3d/releases/latest)
+   e baixe **PartsMaker3D-Windows.zip** (cerca de 200 MB).
+2. Clique com o botão direito no arquivo e escolha **Extrair tudo**.
+3. Abra a pasta **PartsMaker3D** e dê dois cliques em **PartsMaker3D.exe**. Se o Windows mostrar
+   "O Windows protegeu o computador", clique em **Mais informações** e depois **Executar assim mesmo**.
+
+O executável é gerado automaticamente pelo GitHub a cada mudança (`.github/workflows/windows-exe.yml`,
+receita em `packaging/partsmaker3d.spec`) e só é publicado se passar no autoteste
+(`PartsMaker3D.exe --autoteste`, que importa, separa, corta e exporta um modelo de exemplo).
+
+## Como executar pelo código-fonte
 
 1. Instale o [Python 3.11](https://www.python.org/downloads/release/python-3119/)
    (marque "Add python.exe to PATH").
