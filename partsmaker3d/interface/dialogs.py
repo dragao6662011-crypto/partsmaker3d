@@ -378,8 +378,8 @@ class AboutDialog(QDialog):
             "fechadas e verificação das peças.<br>"
             "Etapa 3 (Encaixes): análise da superfície de contato, sugestão automática, "
             "perfis de tolerância por material, validação e vistas explodida e em corte.<br>"
-            "Etapa 4 (Modo Funko): sugestão automática dos cortes de cabeça, braços, pernas e "
-            "acessórios, com ajuste e aprovação.<br><br>"
+            "Etapa 4 (Separar em partes): identificação automática do personagem pintando cada parte, "
+            "pincéis para corrigir e corte só dentro de cada ligação.<br><br>"
             "Bibliotecas: PySide6 (LGPL-3.0), VTK e PyVista (BSD-3/MIT), trimesh (MIT), "
             "NumPy e SciPy (BSD-3), NetworkX (BSD-3), lxml (BSD-3), Manifold3D (Apache-2.0)."
         ))

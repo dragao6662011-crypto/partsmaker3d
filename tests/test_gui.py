@@ -234,40 +234,79 @@ def test_profiles_dialog_and_calibration(win, tmp_path):
     assert len(paths) == 2 and all(trimesh.load(p).is_watertight for p in paths)
 
 
-def test_funko_mode_flow(win, qtbot, models):
-    win.ask_import_options = lambda r, reps: ImportOptions(y_up_to_z_up=True, target_height_mm=100)
-    notes = []
-    win.show_cut_notes = lambda n: notes.extend(n)
-    win.open_model(str(models / "boneco_teste.glb"))
+def test_parts_mode_flow(win, qtbot, models):
+    win.ask_import_options = lambda r, reps: ImportOptions()
+    win.open_model(str(models / "funko_cabelo_base.stl"))
     wait_idle(qtbot, win)
-    assert win.a_funko.isEnabled()
-    win.start_funko()
+    assert win.a_parts.isEnabled()
+    win.start_parts()
     wait_idle(qtbot, win)
-    assert win.funko_dock.isVisible() and not win.a_export.isEnabled()
-    keys = [c.key for c in win.funko_panel.plan.cuts]
-    assert keys == ["cabeca", "braco_dir", "braco_esq", "pernas"]
-    assert len(win.viewport._guide_names) == 8
+    assert win.seg_dock.isVisible() and win.viewport.in_paint_mode and not win.a_export.isEnabled()
+    seg = win._painter.seg
+    names = [p.name for p in seg.parts]
+    for n in ("Cabeça", "Corpo", "Braço direito", "Braço esquerdo", "Base"):
+        assert n in names
+    assert win.seg_panel.parts.count() == len(names)
 
-    # desligar um corte e ajustar outro
-    win.funko_panel.list.item(2).setCheckState(Qt.Unchecked)
-    assert len(win.viewport._guide_names) == 6
-    win.funko_panel.list.setCurrentRow(0)
-    win.funko_panel.position.setValue(win.funko_panel.position.value() - 1.0)
+    # nova cor "Vaso": pinta com o pincel no vaso (na mão direita, lado -X)
+    mesh = win._painter.mesh
+    c = mesh.triangles_center
+    lo, hi = mesh.bounds
+    vase = np.nonzero((c[:, 0] < lo[0] + 0.07 * (hi[0] - lo[0])) & (c[:, 2] < lo[2] + 0.4 * (hi[2] - lo[2])))[0]
+    assert len(vase)
+    win.seg_panel.parts.setCurrentRow(0)
+    win._seg_add_part()
+    new = win.seg_panel.current_part()
+    assert seg.parts[new].name.startswith("Parte")
+    win._seg_rename_part(new, "Vaso")
+    win._painter.begin_stroke()
+    win._apply_paint(vase)
+    win._paint_release()
+    assert (seg.labels == new).sum() == len(vase)
+    # desfazer / refazer a pincelada
+    win._seg_history(undo=True)
+    assert (win._painter.seg.labels == new).sum() == 0
+    win._seg_history(undo=False)
+    assert (win._painter.seg.labels == new).sum() == len(vase)
+
+    # ferramentas reais: pincel no centro da tela e retângulo
+    win.seg_panel.set_tool("pincel")
+    w, h = win.viewport.plotter.renderer.GetSize()
+    face, pt = win.viewport.pick_paint(w // 2, h // 2)
+    assert face is not None
+    before = win._painter.seg.labels.copy()
+    win.seg_panel.parts.setCurrentRow(new)
+    win._paint_press(face, pt)
+    win._paint_release()
+    assert (win._painter.seg.labels != before).any()
+    win._seg_history(undo=True)
+    win._paint_polygon([(w // 2 - 20, h // 2 - 20), (w // 2 + 20, h // 2 - 20), (w // 2 + 20, h // 2 + 20),
+                        (w // 2 - 20, h // 2 + 20)])
+    assert (win._painter.seg.labels != before).any()
+    win._seg_history(undo=True)
 
     # cancelar não muda nada
-    win.cancel_funko()
-    assert len(win.doc.parts) == 1 and not win.viewport._guide_names
+    saved_labels = win._painter.seg.labels.copy()
+    win.cancel_parts()
+    assert len(win.doc.parts) == 1 and not win.viewport.in_paint_mode
+    del saved_labels
 
-    win.start_funko()
+    # de novo, com a cor do vaso, e separa
+    win.start_parts()
     wait_idle(qtbot, win)
-    win.funko_panel.then_connectors.setChecked(True)
-    win.confirm_funko()
+    seg = win._painter.seg
+    idx = seg.add_part("Vaso")
+    win._painter.begin_stroke()
+    win._painter.paint(vase, idx)
+    win.ask_split_notes = lambda notes: True
+    win.seg_panel.then_connectors.setChecked(True)
+    win.confirm_parts()
     wait_idle(qtbot, win)
     names = [p.name for p in win.doc.parts]
-    assert names == ["Cabeça", "Corpo", "Braço direito", "Braço esquerdo", "Perna direita", "Perna esquerda"]
+    assert "Cabeça" in names and "Vaso" in names and "Base" in names
     assert all(p.mesh.is_watertight for p in win.doc.parts)
-    assert len(win.doc.state.valid_joints()) == 5
-    assert win.conn_dock.isVisible()  # abriu a tela de encaixes
+    assert len(win.doc.state.valid_joints()) >= 5
+    assert win.conn_dock.isVisible()
     win.close_connectors()
-    win.undo()  # um único passo desfaz tudo
+    win.undo()
     assert len(win.doc.parts) == 1

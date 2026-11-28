@@ -1,6 +1,6 @@
-"""Teste visual do Modo Funko: sugestões, resultado e vista explodida.
+"""Teste visual de "Separar em partes": pintura sugerida e resultado explodido.
 
-Uso:  python tools/screenshot_funko.py modelo saida_prefixo [--y-up] [--height 100]
+Uso:  python tools/screenshot_parts.py modelo saida_prefixo [--y-up] [--height 100]
 """
 from __future__ import annotations
 
@@ -19,6 +19,11 @@ from partsmaker3d.project.operations import ImportOptions  # noqa: E402
 from screenshot import wait  # noqa: E402
 
 
+def pump(app, n=30):
+    for _ in range(n):
+        app.processEvents()
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("model")
@@ -33,23 +38,21 @@ def main():
     win.show()
     win.ask_import_options = lambda r, reps: ImportOptions(y_up_to_z_up=args.y_up, target_height_mm=args.height)
     win.show_repair_results = lambda results: None
-    win.show_cut_notes = lambda notes: print("notas:", notes)
+    win.ask_split_notes = lambda notes: print("avisos:", notes) or True
     win.open_model(os.path.abspath(args.model))
     wait(app, win)
-    win.start_funko()
+    win.start_parts()
     wait(app, win)
-    for _ in range(30):
-        app.processEvents()
-    win.grab().save(args.out + "_sugestoes.png")
-    print("cortes:", [(c.key, c.controls) for c in win.funko_panel.plan.cuts], win.funko_panel.plan.notes)
-    win.funko_panel.then_connectors.setChecked(False)
-    win.confirm_funko()
+    pump(app)
+    win.grab().save(args.out + "_pintura.png")
+    print("partes:", [p.name for p in win._painter.seg.parts], win._painter.seg.notes)
+    win.seg_panel.then_connectors.setChecked(False)
+    win.confirm_parts()
     wait(app, win)
     win.toggle_explode(True)
-    win.viewport.view("front")
-    for _ in range(30):
-        app.processEvents()
-    win.grab().save(args.out + "_explodido.png")
+    win.viewport.view("iso")
+    pump(app)
+    win.grab().save(args.out + "_separado.png")
     print("peças:", [(p.name, p.mesh.is_watertight) for p in win.doc.parts])
     win.doc.dirty = False
     win.close()

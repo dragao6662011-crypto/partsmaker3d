@@ -401,24 +401,17 @@ def remove_connectors(doc: Document, joint_id: str) -> None:
     doc.apply(f"Remover encaixes de {joint_label(state, joint)}", state.with_joints(joints))
 
 
-# ------------------------------------------------------------------ modo funko
-def compute_funko(part: Part, plan):
-    """Executa os cortes aprovados do Modo Funko (pesado: segundo plano)."""
-    from ..funko.auto_cuts import execute_funko
-    return execute_funko(part.mesh, plan)
-
-
-def apply_funko(doc: Document, part_id: str, result) -> list[str]:
-    """Troca a peça pelas peças do Modo Funko num único passo do histórico (Ctrl+Z desfaz tudo)."""
+# ------------------------------------------------------------- separar em partes
+def apply_split(doc: Document, part_id: str, result) -> list[str]:
+    """Troca a peça pelas peças pintadas num único passo do histórico (Ctrl+Z desfaz tudo)."""
     part = doc.state.part(part_id)
     if part is None:
         raise ValueError("Peça não encontrada")
-    if len(result.pieces) < 2:
-        raise ValueError("Nenhum corte foi feito.")
+    if not result.valid:
+        raise ValueError("A separação não passou na verificação e não foi aplicada.")
     new_parts, by_name = [], {}
-    for i, (name, mesh) in enumerate(result.pieces):
-        color = part.color if i == 0 else palette_color(len(doc.parts) + i)
-        p = Part(name=name, mesh=mesh, color=color, source="modo funko")
+    for name, mesh, color in result.pieces:
+        p = Part(name=name, mesh=mesh, color=tuple(float(c) for c in color), source="separar em partes")
         new_parts.append(p)
         by_name[name] = p.id
     parts = []
@@ -428,9 +421,8 @@ def apply_funko(doc: Document, part_id: str, result) -> list[str]:
     records = []
     for a, b, plane in result.joints:
         if a in by_name and b in by_name:
-            joints.append({"id": new_id(), "a": by_name[a], "b": by_name[b], "plano": plane.to_dict(), "encaixe": None})
-            records.append({"peca": part.name, "plano": plane.to_dict(), "resultado": [a, b], "modo": "funko"})
+            joints.append({"id": new_id(), "a": by_name[a], "b": by_name[b], "plano": plane, "encaixe": None})
+            records.append({"peca": part.name, "plano": plane, "resultado": [a, b], "modo": "partes pintadas"})
     state = doc.state.with_parts(parts).with_cuts(list(doc.state.cuts) + records).with_joints(joints)
-    doc.apply(f"Modo Funko: separar {part.name}", state,
-              {"cortes": result.done, "pecas": [n for n, _ in result.pieces]})
+    doc.apply(f"Separar {part.name} em partes", state, {"pecas": [n for n, _, _ in result.pieces]})
     return [p.id for p in new_parts]

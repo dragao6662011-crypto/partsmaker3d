@@ -26,6 +26,12 @@ def to_polydata(mesh) -> pv.PolyData:
 class Viewport(QWidget):
     part_clicked = Signal(object)  # id da peça ou None
     plane_moved = Signal(object, object)  # normal, origem (arrastado pelo usuário no 3D)
+    # modo de pintura das partes
+    paint_pressed = Signal(int, object)  # face, ponto 3D
+    paint_dragged = Signal(int, object)
+    paint_released = Signal()
+    polygon_drawn = Signal(object)  # pontos na tela (retângulo ou laço)
+    brush_hover = Signal(object)  # ponto 3D ou None
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -70,6 +76,9 @@ class Viewport(QWidget):
         self._section_origin = None
         self._ghost: set[str] = set()
         self._preview_names: list[str] = []
+        self._paint_poly = None
+        self._paint_part = None
+        self._old_style = None
         self._section_names: list[str] = []
         self._section_cache: dict[str, tuple] = {}
         self._part_meshes: dict[str, object] = {}
@@ -103,7 +112,7 @@ class Viewport(QWidget):
                 self._actors[p.id] = actor
                 self._meshes[p.id] = id(p.mesh)
             actor = self._actors[p.id]
-            actor.SetVisibility(bool(p.visible) and p.id != self._cut_part_id)
+            actor.SetVisibility(bool(p.visible) and p.id not in (self._cut_part_id, self._paint_part))
             self._colors[p.id] = p.color
             self._part_meshes[p.id] = p.mesh
             self._visible[p.id] = bool(p.visible)
@@ -247,9 +256,9 @@ class Viewport(QWidget):
         self._press_pos = obj.GetEventPosition()
 
     def _on_release(self, obj, _evt):
-        if self._cut_part_id is not None:
+        if self._cut_part_id is not None or self.in_paint_mode:
             self._press_pos = None
-            return  # no modo de corte o clique serve para arrastar o plano
+            return  # no modo de corte/pintura o clique tem outra função
         if self._press_pos is None:
             return
         x0, y0 = self._press_pos
@@ -438,7 +447,7 @@ class Viewport(QWidget):
             self._section.SetOrigin(*o)
             self._section.SetNormal(*n)
         for pid, actor in self._actors.items():
-            visible = self._visible.get(pid, True) and pid != self._cut_part_id
+            visible = self._visible.get(pid, True) and pid not in (self._cut_part_id, self._paint_part)
             if self._section is None or not visible:
                 actor.SetVisibility(visible)
                 continue
@@ -523,26 +532,219 @@ class Viewport(QWidget):
         if render:
             self.plotter.render()
 
-    # ------------------------------------------------------ guias (Modo Funko)
-    def show_guides(self, guides, size: float) -> None:
-        """guides: [(nome, CutPlane, cor, destacado)]. Planos só desenhados (não clicáveis)."""
-        self.clear_guides(render=False)
-        self._guide_names = []
-        for key, plane, color, hl in guides:
-            quad = pv.Plane(center=tuple(plane.o), direction=tuple(plane.n), i_size=size, j_size=size)
-            n1, n2 = f"guide-{key}", f"guide-edge-{key}"
-            self.plotter.add_mesh(quad, color=color, opacity=0.38 if hl else 0.2, name=n1, pickable=False,
-                                  render=False, reset_camera=False, lighting=False)
-            edge = quad.extract_feature_edges(boundary_edges=True, feature_edges=False, manifold_edges=False)
-            self.plotter.add_mesh(edge, color=color, line_width=4 if hl else 2, name=n2, pickable=False,
-                                  render=False, reset_camera=False)
-            self._guide_names += [n1, n2]
+    # ------------------------------------------------- pintura das partes
+    @property
+    def in_paint_mode(self) -> bool:
+        return getattr(self, "_paint_poly", None) is not None
+
+    def enter_paint_mode(self, part_id: str, mesh, rgb: np.ndarray) -> None:
+        """Mostra a malha com uma cor por face e liga o pincel.
+
+        Botão esquerdo: ferramenta atual. Botão direito: girar. Roda: zoom. Meio: mover.
+        """
+        import vtk
+        self.exit_paint_mode(render=False)
+        self._paint_part = part_id
+        if part_id in self._actors:
+            self._actors[part_id].SetVisibility(False)
+        poly = to_polydata(mesh)
+        poly.cell_data["rgb"] = np.asarray(rgb, dtype=np.uint8)
+        self._paint_poly = poly
+        actor = self.plotter.add_mesh(poly, scalars="rgb", rgb=True, name="paint-mesh", pickable=True,
+                                      render=False, reset_camera=False, specular=0.15)
+        actor.GetProperty().SetInterpolationToFlat()
+        self._paint_actor = actor
+        loc = vtk.vtkStaticCellLocator()
+        loc.SetDataSet(poly)
+        loc.BuildLocator()
+        self._paint_picker = vtk.vtkCellPicker()
+        self._paint_picker.SetTolerance(0.0005)
+        self._paint_picker.AddLocator(loc)
+        self._paint_picker.PickFromListOn()
+        self._paint_picker.AddPickList(actor)
+        self._paint_tool = "pincel"
+        self._paint_radius = 3.0
+        self._stroke = None
+        self._poly_points = []
+        self._install_paint_style()
         self.plotter.render()
 
-    def clear_guides(self, render: bool = True) -> None:
-        for name in getattr(self, "_guide_names", []):
+    def set_paint_tool(self, tool: str, radius: float) -> None:
+        self._paint_tool = tool
+        self._paint_radius = float(radius)
+        if tool not in ("pincel", "inteligente"):
+            self.plotter.remove_actor("paint-cursor", render=False)
+        self.plotter.render()
+
+    def update_paint_colors(self, rgb: np.ndarray, faces=None) -> None:
+        if not self.in_paint_mode:
+            return
+        arr = self._paint_actor.GetMapper().GetInput().GetCellData().GetArray("rgb")
+        from vtk.util.numpy_support import vtk_to_numpy
+        view = vtk_to_numpy(arr)
+        if faces is None:
+            view[:] = rgb
+        else:
+            view[faces] = rgb[faces]
+        arr.Modified()
+        self.plotter.render()
+
+    def pick_paint(self, x: int, y: int):
+        if not self.in_paint_mode:
+            return None, None
+        if not self._paint_picker.Pick(x, y, 0, self.plotter.renderer):
+            return None, None
+        cid = self._paint_picker.GetCellId()
+        if cid < 0:
+            return None, None
+        return int(cid), np.array(self._paint_picker.GetPickPosition())
+
+    def world_to_display(self, pts: np.ndarray) -> np.ndarray:
+        """Projeta pontos 3D para a tela (pixels do VTK, origem embaixo à esquerda)."""
+        ren = self.plotter.renderer
+        cam = ren.GetActiveCamera()
+        w, h = ren.GetSize()
+        aspect = w / max(h, 1)
+        m = np.array([[cam.GetCompositeProjectionTransformMatrix(aspect, -1, 1).GetElement(i, j)
+                       for j in range(4)] for i in range(4)])
+        hp = np.c_[pts, np.ones(len(pts))] @ m.T
+        ndc = hp[:, :2] / hp[:, 3:4]
+        ox, oy = ren.GetOrigin()
+        return np.c_[(ndc[:, 0] + 1) * 0.5 * w + ox, (ndc[:, 1] + 1) * 0.5 * h + oy]
+
+    def camera_info(self):
+        cam = self.plotter.renderer.GetActiveCamera()
+        par = np.array(cam.GetDirectionOfProjection()) if cam.GetParallelProjection() else None
+        return np.array(cam.GetPosition()), par
+
+    def _install_paint_style(self) -> None:
+        import vtk
+        view = self
+
+        class PaintStyle(vtk.vtkInteractorStyleTrackballCamera):
+            def __init__(self):
+                super().__init__()
+                self.AddObserver("LeftButtonPressEvent", self._left_down)
+                self.AddObserver("LeftButtonReleaseEvent", self._left_up)
+                self.AddObserver("MouseMoveEvent", self._move)
+                self.AddObserver("RightButtonPressEvent", lambda o, e: self.OnLeftButtonDown())
+                self.AddObserver("RightButtonReleaseEvent", lambda o, e: self.OnLeftButtonUp())
+
+            def _pos(self):
+                return self.GetInteractor().GetEventPosition()
+
+            def _left_down(self, obj, evt):
+                tool = view._paint_tool
+                if tool == "girar":
+                    self.OnLeftButtonDown()
+                    return
+                x, y = self._pos()
+                if tool in ("retangulo", "laco"):
+                    view._poly_points = [(x, y)]
+                    view._stroke = tool
+                    return
+                face, pt = view.pick_paint(x, y)
+                view._stroke = tool
+                if face is not None:
+                    view.paint_pressed.emit(face, pt)
+
+            def _left_up(self, obj, evt):
+                tool = view._stroke
+                view._stroke = None
+                if tool is None:
+                    self.OnLeftButtonUp()
+                    return
+                if tool in ("retangulo", "laco"):
+                    pts = view._poly_points
+                    view._poly_points = []
+                    view.plotter.remove_actor("paint-lasso", render=False)
+                    if tool == "retangulo" and len(pts) >= 2:
+                        (x0, y0), (x1, y1) = pts[0], pts[-1]
+                        pts = [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]
+                    if len(pts) >= 3:
+                        view.polygon_drawn.emit(pts)
+                    view.plotter.render()
+                    return
+                view.paint_released.emit()
+
+            def _move(self, obj, evt):
+                tool = view._stroke
+                x, y = self._pos()
+                if tool in ("retangulo", "laco"):
+                    if tool == "laco":
+                        view._poly_points.append((x, y))
+                    else:
+                        view._poly_points = [view._poly_points[0], (x, y)]
+                    view._draw_lasso(tool)
+                    return
+                if tool in ("pincel", "inteligente"):
+                    face, pt = view.pick_paint(x, y)
+                    if face is not None:
+                        view.paint_dragged.emit(face, pt)
+                        view._draw_cursor(pt)
+                    return
+                if view._paint_tool in ("pincel", "inteligente") and tool is None:
+                    face, pt = view.pick_paint(x, y)
+                    view._draw_cursor(pt)
+                self.OnMouseMove()
+
+        self._old_style = self.plotter.iren.interactor.GetInteractorStyle()
+        self._paint_style = PaintStyle()
+        self.plotter.iren.interactor.SetInteractorStyle(self._paint_style)
+
+    def _draw_cursor(self, pt) -> None:
+        if pt is None:
+            self.plotter.remove_actor("paint-cursor", render=False)
+        else:
+            sphere = pv.Sphere(radius=self._paint_radius, center=tuple(pt), theta_resolution=20, phi_resolution=12)
+            self.plotter.add_mesh(sphere, color="white", opacity=0.25, name="paint-cursor", pickable=False,
+                                  render=False, reset_camera=False, lighting=False)
+        self.plotter.render()
+
+    def _draw_lasso(self, tool) -> None:
+        pts = list(self._poly_points)
+        if tool == "retangulo" and len(pts) >= 2:
+            (x0, y0), (x1, y1) = pts[0], pts[-1]
+            pts = [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]
+        if len(pts) < 2:
+            return
+        import vtk
+        points = vtk.vtkPoints()
+        for x, y in pts + [pts[0]]:
+            points.InsertNextPoint(x, y, 0)
+        line = vtk.vtkPolyLine()
+        line.GetPointIds().SetNumberOfIds(points.GetNumberOfPoints())
+        for i in range(points.GetNumberOfPoints()):
+            line.GetPointIds().SetId(i, i)
+        cells = vtk.vtkCellArray()
+        cells.InsertNextCell(line)
+        pd = vtk.vtkPolyData()
+        pd.SetPoints(points)
+        pd.SetLines(cells)
+        mapper = vtk.vtkPolyDataMapper2D()
+        mapper.SetInputData(pd)
+        actor = vtk.vtkActor2D()
+        actor.SetMapper(mapper)
+        actor.GetProperty().SetColor(1.0, 0.85, 0.3)
+        actor.GetProperty().SetLineWidth(2)
+        self.plotter.remove_actor("paint-lasso", render=False)
+        self.plotter.add_actor(actor, name="paint-lasso", reset_camera=False, render=False, pickable=False)
+        self.plotter.render()
+
+    def exit_paint_mode(self, render: bool = True) -> None:
+        if not self.in_paint_mode:
+            return
+        for name in ("paint-mesh", "paint-cursor", "paint-lasso"):
             self.plotter.remove_actor(name, render=False)
-        self._guide_names = []
+        if getattr(self, "_old_style", None) is not None:
+            self.plotter.iren.interactor.SetInteractorStyle(self._old_style)
+            self._old_style = None
+        pid = self._paint_part
+        if pid in self._actors:
+            self._actors[pid].SetVisibility(self._visible.get(pid, True))
+        self._paint_poly = None
+        self._paint_actor = None
+        self._paint_part = None
         if render:
             self.plotter.render()
 

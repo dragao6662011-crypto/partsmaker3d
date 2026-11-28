@@ -1,0 +1,153 @@
+"""Separar em partes: identificação automática, pintura e corte seguindo as cores."""
+import numpy as np
+import pytest
+import trimesh
+
+import make_test_models as mt
+from partsmaker3d.connectors.suggest import base_config
+from partsmaker3d.connectors.tolerance import get_profile
+from partsmaker3d.core.part import Part
+from partsmaker3d.project import operations as ops
+from partsmaker3d.project.document import Document
+from partsmaker3d.segmentation.auto import propose
+from partsmaker3d.segmentation.brush import Painter
+from partsmaker3d.segmentation.label_cut import split_by_labels
+from partsmaker3d.segmentation.labels import PartLabel, Segmentation, paint_mesh
+
+
+@pytest.fixture(scope="module")
+def hair():
+    m = paint_mesh(mt.funko_hair_base(100))
+    return m, propose(m)
+
+
+def _names(seg):
+    return [p.name for p in seg.parts]
+
+
+def test_paint_mesh_keeps_shape():
+    m = mt.funko_character(100)
+    pm = paint_mesh(m)
+    assert pm.is_watertight and np.isclose(pm.volume, m.volume)
+    assert pm.edges_unique_length.max() < m.edges_unique_length.max()
+
+
+def test_proposal_finds_character_parts(hair):
+    m, seg = hair
+    names = _names(seg)
+    for n in ("Cabeça", "Corpo", "Braço direito", "Braço esquerdo", "Perna direita", "Perna esquerda", "Base"):
+        assert n in names, names
+    assert (seg.labels >= 0).all() and not seg.notes
+    c = m.triangles_center
+    head = seg.labels == names.index("Cabeça")
+    # o cabelo que desce ao lado do pescoço continua na cabeça
+    assert c[head][:, 2].min() < 62
+    # direito do personagem fica em -X
+    assert c[seg.labels == names.index("Braço direito")][:, 0].mean() < 0
+
+
+def test_neck_cut_does_not_cut_the_hair(hair):
+    m, seg = hair
+    res = split_by_labels(m, seg)
+    assert res.valid and not res.notes, res.notes
+    pieces = {n: p for n, p, _ in res.pieces}
+    head, body = pieces["Cabeça"], pieces["Corpo"]
+    assert head.is_watertight and body.is_watertight
+    neck = next(s for s in res.slabs if {seg.parts[s.a].name, seg.parts[s.b].name} == {"Cabeça", "Corpo"})
+    z_neck = neck.origin[2]
+    assert head.bounds[0][2] < z_neck - 5  # mechas abaixo do plano do pescoço ficaram na cabeça
+    assert neck.footprint.area() < 400  # só a seção do pescoço foi cortada
+    assert np.isclose(sum(p.volume for p in pieces.values()), m.volume, rtol=2e-3)
+    pairs = {frozenset((a, b)) for a, b, _ in res.joints}
+    assert frozenset(("Cabeça", "Corpo")) in pairs and frozenset(("Perna direita", "Base")) in pairs
+
+
+def test_joints_accept_connectors(hair):
+    m, seg = hair
+    res = split_by_labels(m, seg)
+    doc = Document()
+    doc.apply("Importar", doc.state.with_parts([Part(name="f", mesh=m, color=(0.8, 0.8, 0.8))]))
+    ops.apply_split(doc, doc.parts[0].id, res)
+    assert len(doc.parts) == len(res.pieces)
+    neck = next(j for j in doc.state.valid_joints() if "Cabeça" in ops.joint_label(doc.state, j))
+    an = ops.analyze_joint(doc.state, neck["id"])
+    assert len(an.regions) == 1  # contato só no pescoço (o cabelo não encosta no corte)
+    sug, _ = ops.suggest_connectors(doc.state, neck["id"], an, base_config(get_profile("PLA")))
+    assert sug and ops.build_connectors(doc.state, neck["id"], sug[0].config).valid
+    doc.undo()
+    assert len(doc.parts) == 1
+
+
+def test_new_color_becomes_a_part(hair):
+    m, seg0 = hair
+    seg = seg0.copy()
+    c = m.triangles_center
+    lo, hi = m.bounds
+    vase = np.nonzero((c[:, 0] < lo[0] + 0.07 * (hi[0] - lo[0])) & (c[:, 2] < lo[2] + 0.4 * (hi[2] - lo[2])))[0]
+    k = seg.add_part("Vaso")
+    seg.labels[vase] = k
+    res = split_by_labels(m, seg)
+    names = [n for n, _, _ in res.pieces]
+    assert "Vaso" in names and res.valid
+    assert any("Vaso" in (a, b) for a, b, _ in res.joints)
+
+
+def test_surface_patch_is_ignored_with_note():
+    box = paint_mesh(trimesh.creation.box((20, 20, 20)))
+    labels = np.zeros(len(box.faces), dtype=np.int32)
+    c = box.triangles_center
+    labels[(c[:, 2] > 9.9) & (np.abs(c[:, 0]) < 4) & (np.abs(c[:, 1]) < 4)] = 1  # mancha no topo
+    seg = Segmentation(labels, [PartLabel("A", (1, 0, 0)), PartLabel("B", (0, 1, 0))])
+    res = split_by_labels(box, seg)
+    assert len(res.pieces) == 1 and res.notes
+    assert not res.valid  # menos de duas peças: nada é aplicado
+
+
+def test_two_capsules_cut_at_painted_ring():
+    cap = trimesh.creation.capsule(height=40, radius=5, count=[32, 32])
+    m = paint_mesh(cap)
+    labels = (m.triangles_center[:, 2] > 3).astype(np.int32)
+    # contorno torto de propósito: o corte real ainda é plano
+    labels[(m.triangles_center[:, 2] > 1) & (m.triangles_center[:, 0] > 2)] = 1
+    seg = Segmentation(labels, [PartLabel("Baixo", (1, 0, 0)), PartLabel("Cima", (0, 1, 0))])
+    res = split_by_labels(m, seg)
+    assert res.valid and len(res.pieces) == 2 and len(res.joints) == 1
+
+
+def test_brush_tools():
+    box = paint_mesh(trimesh.creation.box((20, 20, 20)))
+    seg = Segmentation(np.zeros(len(box.faces), dtype=np.int32), [PartLabel("A", (1, 0, 0))])
+    seg.add_part()
+    p = Painter(box, seg)
+    c = box.triangles_center
+    top = np.nonzero(c[:, 2] > 9.99)[0]
+    f = int(top[np.argmin(np.linalg.norm(c[top][:, :2], axis=1))])
+    # pincel inteligente com raio enorme não passa da dobra de 90° do cubo
+    smart = p.brush_faces(f, c[f], 50, max_angle=30)
+    assert set(smart.tolist()) == set(top.tolist())
+    # pincel normal com raio grande passa
+    assert len(p.brush_faces(f, c[f], 50)) > len(top)
+    # balde: preenche a face de cima inteira (até as dobras)
+    p.begin_stroke()
+    changed = p.paint(p.bucket_faces(f, 30), 1)
+    assert set(changed.tolist()) == set(top.tolist())
+    # apagar: volta para a parte vizinha
+    p.begin_stroke()
+    p.paint(top, -1)
+    assert (seg.labels == 0).all()
+    p.undo()
+    assert (p.seg.labels[top] == 1).all()
+    # laço / retângulo na tela (projeção ortográfica de cima)
+    to_screen = lambda pts: pts[:, :2] * 10 + 500  # noqa: E731
+    faces = p.polygon_faces([(450, 450), (550, 450), (550, 550), (450, 550)], to_screen,
+                            np.array([0, 0, 100.0]), parallel_dir=np.array([0, 0, -1.0]))
+    assert len(faces) and (c[faces][:, 2] > 9.99).all()
+
+
+def test_remove_part_gives_area_to_neighbors(hair):
+    m, seg0 = hair
+    seg = seg0.copy()
+    p = Painter(m, seg)
+    k = _names(seg).index("Base")
+    seg.remove_part(k, p.csr)
+    assert "Base" not in _names(seg) and (seg.labels >= 0).all() and seg.labels.max() < len(seg.parts)

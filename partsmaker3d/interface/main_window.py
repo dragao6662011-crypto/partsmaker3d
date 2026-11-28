@@ -29,7 +29,7 @@ from .dialogs import (
 )
 from .connector_panel import ConnectorPanel
 from .cut_panel import CutPanel
-from .funko_panel import FunkoPanel
+from .segment_panel import SegmentPanel
 from .panels import HistoryPanel, PartsPanel, ReportPanel, RightPanel, ToolsPanel
 from .viewport import Viewport
 from .workers import run_task
@@ -54,6 +54,23 @@ def _safe_cut(part, plane, repair_first=False):
     except CutError as exc:
         if repair_first:
             exc.needs_repair = False
+        return exc
+
+
+def _prepare_segmentation(mesh):
+    """Segundo plano: malha para pintar (triângulos compridos divididos) + identificação automática."""
+    from ..segmentation.auto import propose
+    from ..segmentation.labels import paint_mesh
+    pm = paint_mesh(mesh)
+    return pm, propose(pm)
+
+
+def _safe_split(mesh, seg):
+    from ..cutting.plane_cut import CutError
+    from ..segmentation.label_cut import split_by_labels
+    try:
+        return split_by_labels(mesh, seg)
+    except CutError as exc:
         return exc
 
 
@@ -169,7 +186,6 @@ class MainWindow(QMainWindow):
             return a
         self.a_cut_plane = A("cut_plane", "Corte por plano", "cut", "C",
                              "Dividir a peça selecionada em duas com um plano de corte", self.start_cut)
-        self.a_cut_select = future("cut_select", "Corte por seleção", "brush", "Etapa 5")
         self.a_connectors = A("connectors", "Criar encaixes", "connector", "J",
                               "Criar pinos e cavidades entre as peças cortadas (sugestão automática)",
                               self.start_connectors)
@@ -181,9 +197,9 @@ class MainWindow(QMainWindow):
         self.a_section = A("v_section", "Ver por dentro", "cut", "V",
                            "Vista em corte: corta o desenho ao meio para ver pinos e cavidades (só visual)",
                            self.toggle_section, checkable=True)
-        self.a_funko = A("funko", "Modo Funko", "funko", "K",
-                         "Sugere onde separar cabeça, braços, pernas e acessórios; você ajusta e aprova",
-                         self.start_funko)
+        self.a_parts = A("parts", "Separar em partes", "brush", "K",
+                         "Identifica cabeça, tronco, braços, pernas e base e pinta cada parte de uma cor; "
+                         "você confere, corrige com o pincel e separa", self.start_parts)
 
         self.a_front = A("v_front", "Frente", "view-front", "1", "Vista frontal", lambda: self._view("front"))
         self.a_side = A("v_side", "Lateral", "view-side", "3", "Vista lateral", lambda: self._view("side"))
@@ -201,7 +217,7 @@ class MainWindow(QMainWindow):
         self.a_logs = A("logs", "Abrir pasta de logs", None, None, "Abrir a pasta com os registros de erros",
                         self.open_logs)
 
-        self.doc_actions = [self.a_funko, self.a_connectors, self.a_cut_plane, self.a_analyze, self.a_repair, self.a_split, self.a_upright, self.a_rot_x,
+        self.doc_actions = [self.a_parts, self.a_connectors, self.a_cut_plane, self.a_analyze, self.a_repair, self.a_split, self.a_upright, self.a_rot_x,
                             self.a_rot_y, self.a_rot_z, self.a_floor, self.a_size, self.a_export,
                             self.a_hide, self.a_show_all]
         self.sel_actions = [self.a_rename, self.a_color, self.a_delete]
@@ -212,7 +228,7 @@ class MainWindow(QMainWindow):
         tb.setMovable(False)
         tb.setToolButtonStyle(Qt.ToolButtonTextUnderIcon)
         for a in (self.a_new, self.a_open, self.a_save, None, self.a_undo, self.a_redo, None,
-                  self.a_import, self.a_export, None, self.a_cut_plane, self.a_funko, self.a_connectors):
+                  self.a_import, self.a_export, None, self.a_cut_plane, self.a_parts, self.a_connectors):
             tb.addSeparator() if a is None else tb.addAction(a)
         self.addToolBar(Qt.TopToolBarArea, tb)
         vt = QToolBar("Visualização", self)
@@ -237,7 +253,7 @@ class MainWindow(QMainWindow):
         m = mb.addMenu("&Ferramentas")
         for a in (self.a_analyze, self.a_repair, self.a_split, None, self.a_upright, self.a_rot_x,
                   self.a_rot_y, self.a_rot_z, self.a_floor, self.a_size, self.a_restore, None,
-                  self.a_cut_plane, self.a_cut_select, None, self.a_connectors, self.a_profiles, self.a_funko):
+                  self.a_parts, self.a_cut_plane, None, self.a_connectors, self.a_profiles):
             m.addSeparator() if a is None else m.addAction(a)
         m = mb.addMenu("&Visualizar")
         for a in (self.a_front, self.a_side, self.a_top, self.a_iso, self.a_frame, None,
@@ -252,8 +268,7 @@ class MainWindow(QMainWindow):
             ("Seleção", [self.a_select]),
             ("Malha", [self.a_analyze, self.a_repair]),
             ("Posição e tamanho", [self.a_upright, self.a_rot_z, self.a_floor, self.a_size, self.a_restore]),
-            ("Separação", [self.a_cut_plane, self.a_split, self.a_cut_select]),
-            ("Personagem", [self.a_funko]),
+            ("Separação", [self.a_parts, self.a_cut_plane, self.a_split]),
             ("Encaixes e montagem", [self.a_connectors, self.a_explode, self.a_section]),
         ]
         self.tools_panel = ToolsPanel(groups)
@@ -304,19 +319,32 @@ class MainWindow(QMainWindow):
         self._conn_build = None  # (config dict, JointBuild) do último "Gerar e validar"
         self._analysis_cache: dict[tuple, object] = {}
 
-        self.funko_panel = FunkoPanel()
-        self.funko_dock = QDockWidget("Modo Funko", self)
-        self.funko_dock.setObjectName("dock_funko")
-        self.funko_dock.setWidget(self.funko_panel)
-        self.funko_dock.setFeatures(QDockWidget.NoDockWidgetFeatures)
-        self.funko_dock.setMinimumWidth(320)
-        self.addDockWidget(Qt.LeftDockWidgetArea, self.funko_dock)
-        self.funko_dock.hide()
-        self.funko_panel.changed.connect(self._draw_funko_guides)
-        self.funko_panel.selected.connect(lambda _k: self._draw_funko_guides())
-        self.funko_panel.confirmed.connect(self.confirm_funko)
-        self.funko_panel.cancelled.connect(self.cancel_funko)
-        self._funko_target: str | None = None
+        self.seg_panel = SegmentPanel()
+        self.seg_dock = QDockWidget("Separar em partes", self)
+        self.seg_dock.setObjectName("dock_segment")
+        self.seg_dock.setWidget(self.seg_panel)
+        self.seg_dock.setFeatures(QDockWidget.NoDockWidgetFeatures)
+        self.seg_dock.setMinimumWidth(330)
+        self.addDockWidget(Qt.LeftDockWidgetArea, self.seg_dock)
+        self.seg_dock.hide()
+        sp = self.seg_panel
+        sp.tool_changed.connect(lambda tool, r: self.viewport.set_paint_tool(tool, r))
+        sp.part_added.connect(self._seg_add_part)
+        sp.part_removed.connect(self._seg_remove_part)
+        sp.part_renamed.connect(self._seg_rename_part)
+        sp.part_recolored.connect(self._seg_recolor_part)
+        sp.undo_requested.connect(lambda: self._seg_history(undo=True))
+        sp.redo_requested.connect(lambda: self._seg_history(undo=False))
+        sp.resuggest_requested.connect(self._seg_resuggest)
+        sp.confirmed.connect(self.confirm_parts)
+        sp.cancelled.connect(self.cancel_parts)
+        vp = self.viewport
+        vp.paint_pressed.connect(self._paint_press)
+        vp.paint_dragged.connect(self._paint_drag)
+        vp.paint_released.connect(self._paint_release)
+        vp.polygon_drawn.connect(self._paint_polygon)
+        self._seg_target: str | None = None
+        self._painter = None
 
         self.parts_panel = PartsPanel()
         self.parts_panel.selection_changed.connect(self._on_list_selection)
@@ -382,7 +410,7 @@ class MainWindow(QMainWindow):
         has = bool(self.doc.parts)
         busy = (self._busy or getattr(self, "_cut_target", None) is not None
                 or getattr(self, "_conn_joint", None) is not None
-                or getattr(self, "_funko_target", None) is not None)
+                or getattr(self, "_seg_target", None) is not None)
         for a in self.doc_actions:
             a.setEnabled(has and not busy)
         for a in self.sel_actions:
@@ -943,7 +971,7 @@ class MainWindow(QMainWindow):
             QMessageBox.information(
                 self, "Criar encaixes",
                 "Os encaixes são criados entre duas peças que saíram de um corte.\n\n"
-                "Primeiro corte o modelo (Corte por plano ou Modo Funko) e depois volte aqui.")
+                "Primeiro corte o modelo (Separar em partes ou Corte por plano) e depois volte aqui.")
             return
         jid = joints[0]["id"]
         for j in joints:  # prefere a junta da peça selecionada
@@ -1118,9 +1146,9 @@ class MainWindow(QMainWindow):
         if dlg.exec():
             self.conn_panel.reload_profiles()
 
-    # =========================================================== modo funko
-    def start_funko(self):
-        if self._busy or not self.doc.parts or self._funko_target or self._cut_target or self._conn_joint:
+    # ===================================================== separar em partes
+    def start_parts(self):
+        if self._busy or not self.doc.parts or self._seg_target or self._cut_target or self._conn_joint:
             return
         if len(self.selected) == 1:
             part = self.doc.state.part(self.selected[0])
@@ -1130,85 +1158,190 @@ class MainWindow(QMainWindow):
             part = max(self.doc.parts, key=lambda p: p.extents[2])  # o personagem costuma ser o mais alto
         if self.a_section.isChecked():
             self.toggle_section(False)
+        if self.a_explode.isChecked():
+            self.toggle_explode(False)
         self.selected = [part.id]
         self.parts_panel.select_ids(self.selected)
-        self.set_busy("Procurando pescoço, ombros e quadril…")
-        from ..funko.auto_cuts import suggest_funko_cuts
-        run_task(suggest_funko_cuts, part.mesh,
-                 on_done=lambda plan: self._funko_ready(part.id, plan),
-                 on_error=lambda m, tb: self._error("Falha no Modo Funko", m, tb))
+        self.set_busy("Reconhecendo as partes do personagem…")
+        run_task(_prepare_segmentation, part.mesh,
+                 on_done=lambda res: self._parts_ready(part.id, res),
+                 on_error=lambda m, tb: self._error("Falha ao reconhecer as partes", m, tb))
 
-    def _funko_ready(self, part_id, plan):
+    def _parts_ready(self, part_id, res):
         if self._closed:
             return
         self.set_busy(None)
         part = self.doc.state.part(part_id)
         if part is None:
             return
-        self._funko_target = part_id
+        from ..segmentation.brush import Painter
+        mesh, seg = res
+        self._seg_target = part_id
+        self._painter = Painter(mesh, seg)
         self.viewport.set_selection([])
         self.tools_dock.hide()
-        self.funko_dock.show()
-        self.funko_dock.raise_()
-        self.funko_panel.set_plan(part.name, plan, part.mesh.bounds)
+        self.seg_dock.show()
+        self.seg_dock.raise_()
         self._update_actions()
+        self.viewport.enter_paint_mode(part_id, mesh, self._seg_rgb())
+        self.seg_panel.start(part.name, float(np.linalg.norm(mesh.extents)))
+        self._seg_refresh_parts(0)
+        self.seg_panel.set_notes(seg.notes)
         self._view("front")
-        self._draw_funko_guides()
-        self.statusBar().showMessage("Revise os cortes sugeridos e clique em Separar peças (Enter). Esc cancela.")
+        self.statusBar().showMessage("Confira as cores. Botão esquerdo pinta, botão direito gira. "
+                                     "Enter separa as peças, Esc cancela.")
 
-    def _draw_funko_guides(self):
-        if self._funko_target is None or self.funko_panel.plan is None:
+    def _seg_rgb(self):
+        seg = self._painter.seg
+        table = np.array([[int(c * 255) for c in p.color] for p in seg.parts] + [[90, 90, 90]], dtype=np.uint8)
+        return table[np.where(seg.labels >= 0, seg.labels, len(seg.parts))]
+
+    def _seg_refresh_parts(self, select=None):
+        seg = self._painter.seg
+        self.seg_panel.set_parts(seg.parts, seg.counts(), select)
+
+    def _seg_redraw(self, faces=None):
+        self.viewport.update_paint_colors(self._seg_rgb(), faces)
+
+    def _paint_label(self) -> int:
+        if self.seg_panel.erase.isChecked():
+            return -1
+        return max(self.seg_panel.current_part(), 0)
+
+    def _paint_press(self, face, point):
+        if self._painter is None:
             return
-        from ..funko.auto_cuts import COLORS
-        part = self.doc.state.part(self._funko_target)
-        bounds = part.mesh.bounds
-        cur = self.funko_panel.current()
-        guides = []
-        for c in self.funko_panel.plan.cuts:
-            if c.controls is None or not c.enabled:
-                continue
-            guides.append((c.key, c.plane(bounds), COLORS[c.key], c is cur))
-        size = float(np.linalg.norm(part.mesh.extents)) * 0.55
-        self.viewport.show_guides(guides, size)
+        self._painter.begin_stroke()
+        tool = self.seg_panel.tool()
+        if tool == "balde":
+            faces = self._painter.bucket_faces(face, self.seg_panel.max_angle())
+            self._apply_paint(faces)
+            self._paint_release()
+            return
+        self._paint_drag(face, point)
 
-    def _end_funko_mode(self):
-        self._funko_target = None
-        self.viewport.clear_guides()
-        self.funko_dock.hide()
+    def _paint_drag(self, face, point):
+        if self._painter is None:
+            return
+        tool = self.seg_panel.tool()
+        if tool not in ("pincel", "inteligente"):
+            return
+        angle = self.seg_panel.max_angle() if tool == "inteligente" else None
+        faces = self._painter.brush_faces(face, point, self.seg_panel.radius_mm(), angle)
+        self._apply_paint(faces)
+
+    def _apply_paint(self, faces):
+        changed = self._painter.paint(faces, self._paint_label())
+        if len(changed):
+            self._seg_redraw(changed if len(changed) < len(self._painter.seg.labels) // 4 else None)
+
+    def _paint_release(self):
+        if self._painter is not None:
+            self._seg_refresh_parts()
+
+    def _paint_polygon(self, points):
+        if self._painter is None:
+            return
+        pos, par = self.viewport.camera_info()
+        faces = self._painter.polygon_faces(points, self.viewport.world_to_display, pos, par)
+        self._painter.begin_stroke()
+        self._apply_paint(faces)
+        self._seg_refresh_parts()
+
+    def _seg_history(self, undo: bool):
+        if self._painter is None:
+            return
+        ok = self._painter.undo() if undo else self._painter.redo()
+        if ok:
+            self._seg_redraw()
+            self._seg_refresh_parts()
+
+    def _seg_add_part(self):
+        seg = self._painter.seg
+        idx = seg.add_part()
+        self._seg_refresh_parts(idx)
+        self.seg_panel.erase.setChecked(False)
+        if self.seg_panel.tool() == "girar":
+            self.seg_panel.set_tool("pincel")
+        self.statusBar().showMessage(f"Nova cor “{seg.parts[idx].name}”: pinte a área que vai virar essa peça. "
+                                     "Duplo clique no nome para renomear.", 8000)
+
+    def _seg_remove_part(self, index):
+        seg = self._painter.seg
+        if len(seg.parts) <= 1:
+            return
+        self._painter.begin_stroke()
+        seg.remove_part(index, self._painter.csr)
+        self._painter.undo_stack.clear()  # a lista de cores mudou: desfazer antigo não vale mais
+        self._seg_redraw()
+        self._seg_refresh_parts(max(index - 1, 0))
+
+    def _seg_rename_part(self, index, name):
+        self._painter.seg.parts[index].name = name
+
+    def _seg_recolor_part(self, index, rgb):
+        self._painter.seg.parts[index].color = tuple(rgb)
+        self._seg_redraw()
+        self._seg_refresh_parts(index)
+
+    def _seg_resuggest(self):
+        if self._seg_target is None or self._busy:
+            return
+        part = self.doc.state.part(self._seg_target)
+        self._end_parts_mode()
+        self.selected = [part.id]
+        self.start_parts()
+
+    def _end_parts_mode(self):
+        self._seg_target = None
+        self._painter = None
+        self.viewport.exit_paint_mode()
+        self.seg_dock.hide()
         self.tools_dock.show()
         self.statusBar().clearMessage()
         self._update_actions()
 
-    def cancel_funko(self):
-        if self._funko_target is not None:
-            self._end_funko_mode()
+    def cancel_parts(self):
+        if self._seg_target is not None:
+            self._end_parts_mode()
             self.viewport.set_selection(self.selected)
 
-    def confirm_funko(self):
-        if self._funko_target is None or self._busy:
+    def confirm_parts(self):
+        if self._seg_target is None or self._busy or self._painter is None:
             return
-        part = self.doc.state.part(self._funko_target)
-        plan = self.funko_panel.plan
+        part_id = self._seg_target
+        mesh, seg = self._painter.mesh, self._painter.seg.copy()
         self.set_busy("Separando as peças…")
-        run_task(ops.compute_funko, part, plan,
-                 on_done=lambda res: self._finish_funko(part.id, res),
-                 on_error=lambda m, tb: self._error("Falha no Modo Funko", m, tb))
+        run_task(_safe_split, mesh, seg,
+                 on_done=lambda res: self._finish_parts(part_id, res),
+                 on_error=lambda m, tb: self._error("Falha ao separar", m, tb))
 
-    def _finish_funko(self, part_id, result):
+    def ask_split_notes(self, notes) -> bool:
+        r = QMessageBox.question(self, "Separar em partes",
+                                 "\n\n".join(notes) + "\n\nSeparar assim mesmo? (Não = voltar e ajustar a pintura)")
+        return r == QMessageBox.Yes
+
+    def _finish_parts(self, part_id, result):
         if self._closed:
             return
         self.set_busy(None)
-        if len(result.pieces) < 2:
-            self._error("Modo Funko", "Nenhum corte pôde ser feito.\n" + "\n".join(result.notes))
+        from ..cutting.plane_cut import CutError
+        if isinstance(result, CutError):
+            self._error("Não foi possível separar", str(result))
             return
-        ids = ops.apply_funko(self.doc, part_id, result)
-        then = self.funko_panel.then_connectors.isChecked()
-        self._end_funko_mode()
+        if not result.valid:
+            failed = "; ".join(f"{c.label}: {c.detail}" for c in result.checks if not c.ok)
+            self._error("Separação recusada", "O projeto não foi alterado.\n" + failed)
+            return
+        if result.notes and not self.ask_split_notes(result.notes):
+            self.seg_panel.set_notes(result.notes)
+            return
+        ids = ops.apply_split(self.doc, part_id, result)
+        then = self.seg_panel.then_connectors.isChecked()
+        self._end_parts_mode()
         self.selected = []
         self.refresh()
-        self.statusBar().showMessage(f"Modo Funko: {len(result.pieces)} peças separadas e verificadas.", 10000)
-        if result.notes:
-            self.show_cut_notes(result.notes)
+        self.statusBar().showMessage(f"{len(ids)} peças separadas e verificadas.", 10000)
         if then and self.doc.state.valid_joints():
             self.start_connectors()
 
@@ -1311,6 +1444,7 @@ class MainWindow(QMainWindow):
             self._closed = True
             self._cut_timer.stop()
             self.conn_panel._timer.stop()
+            self.viewport.exit_paint_mode(render=False)
             self._analysis_cache.clear()
             from ..connectors.builder import clear_cache
             clear_cache()

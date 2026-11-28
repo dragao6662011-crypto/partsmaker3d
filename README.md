@@ -6,7 +6,7 @@ para o fatiador, sem precisar dominar Blender ou modelagem.
 
 ![Janela principal](docs/img/janela_principal.png)
 
-**Versão atual: 0.4.0 (Etapa 4 - Modo Funko).** Veja o plano completo em
+**Versão atual: 0.4.0 (Etapa 4 - Separar em partes).** Veja o plano completo em
 [docs/ARQUITETURA.md](docs/ARQUITETURA.md).
 
 ## O que já funciona
@@ -89,28 +89,38 @@ de frente para a câmera e mostra o pino dentro da cavidade, com a folga.
 Mover ou girar as peças juntas leva os encaixes junto. Mudar a escala transforma os encaixes em
 geometria fixa (a folga mudaria de tamanho), e o programa deixa de tratá-los como editáveis.
 
-### Modo Funko (Etapa 4)
+### Separar em partes, pintando (Etapa 4)
 
-![Modo Funko](docs/img/funko_sugestoes.png)
+![Separar em partes](docs/img/partes_pintura.png)
 
-Clique em **Modo Funko** (atalho **K**) com o personagem selecionado.
+Selecione o personagem e clique em **Separar em partes** (atalho **K**). Serve para qualquer
+personagem de pé (Funko, boneco, figura).
 
-* O programa procura sozinho onde separar e mostra cada corte como um plano colorido:
-  **cabeça** no pescoço (a parte mais fina entre cabeça e corpo), **braços** nos ombros (onde o
-  tronco termina) e **pernas** no quadril (logo abaixo de onde as pernas se separam). Partes soltas
-  (espada, base, acessórios) viram peças separadas.
-* Nem todo personagem é igual: se uma região não aparece com clareza (braço colado ao corpo, personagem
-  sentado ou de vestido), ela não é sugerida e o painel explica por quê. Nada é inventado.
-* Marque ou desmarque cada corte e clique num deles para ajustar posição e inclinação.
-* **Separar peças** (Enter) faz todos os cortes de uma vez, com nomes prontos: Cabeça, Corpo,
-  Braço direito/esquerdo, Perna direita/esquerda (direito e esquerdo do personagem, olhando de frente).
-  Cada peça é verificada e sai fechada. Um único Ctrl+Z desfaz tudo.
-* Em seguida abre a tela de encaixes, com uma junta para cada ligação (Cabeça ↔ Corpo, Corpo ↔ cada
-  perna…). Só aparecem sugestões de encaixe que passaram na validação.
+1. **O programa já pinta cada parte de uma cor**: cabeça (com o cabelo), corpo, braços, pernas, base
+   e acessórios soltos. Se alguma parte não aparece com clareza (braço colado ao corpo, personagem
+   sentado ou de vestido), ela não é inventada e o painel avisa.
+2. **Confira e corrija**. O botão esquerdo pinta com a cor escolhida na lista e o botão direito gira o modelo.
+   * **Pincel**: pinta onde você arrasta; o tamanho é ajustável e ele não vaza para o outro lado de
+     partes finas.
+   * **Pincel inteligente**: para nas dobras da malha (bom para seguir a borda do cabelo, da roupa
+     ou do sapato). "Dobras" ajusta a sensibilidade.
+   * **Balde**: clique e ele preenche a região inteira daquela cor até as dobras.
+   * **Retângulo** e **Laço**: pintam tudo o que está virado para você dentro da área desenhada.
+   * **Apagar**: a área volta para a parte vizinha. **Desfazer/Refazer** (Ctrl+Z / Ctrl+Y) por pincelada.
+   * **+ Nova cor** cria mais peças (vaso, chapéu, espada…); duplo clique no nome renomeia.
+     **Sugerir de novo** descarta a pintura e reconhece outra vez.
+3. **Separar peças** (Enter): o corte segue a fronteira entre as cores. Em cada ligação o programa faz
+   um **corte plano só dentro da ligação** (o pescoço é cortado só no pescoço; o cabelo que desce ao
+   lado continua inteiro na cabeça), e a face plana deixa o encaixe firme. Todas as peças saem fechadas
+   e verificadas, com o nome e a cor da pintura. Um único Ctrl+Z desfaz tudo.
+4. Em seguida abre a tela de encaixes, com uma junta para cada ligação. Só aparecem sugestões de
+   encaixe que passaram na validação.
 
-![Resultado do Modo Funko](docs/img/funko_resultado.png)
+![Peças separadas](docs/img/partes_separadas.png)
 
-O corte por seleção de regiões (pincel) aparece desativado e fica para a Etapa 5.
+Se uma fronteira pintada não dá a volta numa ligação (uma mancha no meio do rosto, por exemplo),
+ela é ignorada e o programa avisa antes de separar. O **Corte por plano** continua disponível
+para cortes retos.
 
 ## Como executar no Windows 10/11
 
@@ -133,7 +143,8 @@ Experimente com os exemplos em `assets/samples/`:
 
 * `boneco_teste.glb`: personagem como sai de uma IA (sem unidade, Y para cima);
 * `boneco_com_defeitos.stl`: mesmo boneco com buracos, faces invertidas e duplicadas;
-* `pecas_separadas.obj`: boneco com espada e base desconectadas.
+* `pecas_separadas.obj`: boneco com espada e base desconectadas;
+* `funko_cabelo_base.stl`: estilo Funko com cabelo até os ombros, vaso na mão e base colada nos pés.
 
 ## Atalhos
 
@@ -144,7 +155,7 @@ Experimente com os exemplos em `assets/samples/`:
 | Desfazer / Refazer | Ctrl+Z / Ctrl+Y |
 | Analisar / Corrigir malha | Ctrl+M / Ctrl+R |
 | Corte por plano / Cortar / Cancelar | C / Enter / Esc |
-| Modo Funko / Criar encaixes | K / J |
+| Separar em partes / Criar encaixes | K / J |
 | Explodir / Ver por dentro | X / V |
 | Vistas frente / lateral / topo / iso | 1 / 3 / 7 / 0 |
 | Enquadrar / Arestas / Mesa / Medidas | F / W / G / R |
