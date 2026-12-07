@@ -103,7 +103,7 @@ def apply_repairs(doc: Document, parts, repairs: list[RepairResult]) -> int:
         return 0
     state = doc.state.with_joints(_drop_joints(doc.state, changed))
     for pid, rr in changed.items():
-        state = state.replace_part(pid, state.part(pid).with_(mesh=rr.mesh, base_mesh=None))
+        state = state.replace_part(pid, state.part(pid).with_(mesh=rr.mesh, base_mesh=None, fit_source=None))
     doc.apply(
         "Corrigir malha" if len(changed) == 1 else f"Corrigir {len(changed)} malhas",
         state,
@@ -165,7 +165,9 @@ def _transform_parts(doc: Document, part_ids, label: str, matrix, details=None, 
     for p in doc.parts:
         if p.id in ids:
             base = None if (p.base_mesh is None or p.id in baked or not rigid) else tf.rotated(p.base_mesh, m)
-            p = p.with_(mesh=tf.rotated(p.mesh, m), base_mesh=base, params=_moved_params(p.params, m))
+            fit_src = None if p.fit_source is None else tf.rotated(p.fit_source, m)
+            p = p.with_(mesh=tf.rotated(p.mesh, m), base_mesh=base, params=_moved_params(p.params, m),
+                        fit_source=fit_src)
         elif p.id in baked:
             p = p.with_(base_mesh=None)
         parts.append(p)
@@ -476,11 +478,21 @@ def apply_split(doc: Document, part_id: str, result) -> list[str]:
 BASE_SOURCE = "base/totem"
 
 
-def compute_base(spec):
-    """Gera a base (pesado: rodar em segundo plano). Lança BaseError."""
+def compute_base(spec, figure: Part | None = None):
+    """Gera a base (pesado: rodar em segundo plano). Lança BaseError.
+
+    ``figure``: peça que fica em cima (rebaixo/pinos com o formato dos pés)."""
     from ..bases.base_builder import build_base
 
-    return build_base(spec)
+    if figure is None:
+        return build_base(spec)
+    source = figure.fit_source if figure.fit_source is not None else figure.mesh
+    return build_base(spec, source, figure_had_holes=figure.fit_source is not None)
+
+
+def base_target(doc: Document, spec) -> Part | None:
+    part = doc.state.part(spec.target_id) if getattr(spec, "target_id", None) else None
+    return None if part is None or is_base_part(part) else part
 
 
 def is_base_part(part: Part | None) -> bool:
@@ -498,12 +510,26 @@ def apply_base(doc: Document, result, name: str | None = None, replace_id: str |
     params = {"tipo": "base", "spec": result.spec.to_dict()}
     record = {"forma": result.spec.shape, "textos": [t.text for t in result.spec.texts],
               "volume_mm3": round(result.volume, 3)}
-    old = doc.state.part(replace_id) if replace_id else None
+    state = doc.state
+    figure = base_target(doc, result.spec)
+    if figure is not None and result.figure_mesh is not None:
+        record["encaixe"] = list(result.fit_notes)
+        source = figure.fit_source if figure.fit_source is not None else figure.mesh
+        if result.figure_holes:
+            base_mesh = figure.base_mesh
+            if base_mesh is not None and result.figure_cuts is not None:
+                from ..bases.base_builder import from_trimesh, to_trimesh
+                base_mesh = to_trimesh(from_trimesh(base_mesh) - result.figure_cuts)
+            figure = figure.with_(mesh=result.figure_mesh, base_mesh=base_mesh, fit_source=source)
+        else:  # os pinos foram desligados: o boneco volta sem furos
+            figure = figure.with_(mesh=source, fit_source=None)
+        state = state.replace_part(figure.id, figure)
+    old = state.part(replace_id) if replace_id else None
     if old is not None:
         part = old.with_(mesh=result.mesh, base_mesh=None, params=params, name=name or old.name)
-        doc.apply(f"Editar {part.name}", doc.state.replace_part(old.id, part), {"base": record})
+        doc.apply(f"Editar {part.name}", state.replace_part(old.id, part), {"base": record})
         return part.id
     part = Part(name=name or result.spec.default_name(), mesh=result.mesh, color=doc.next_color(),
                 source=BASE_SOURCE, params=params)
-    doc.apply(f"Criar {part.name}", doc.state.with_parts(list(doc.parts) + [part]), {"base": record})
+    doc.apply(f"Criar {part.name}", state.with_parts(list(state.parts) + [part]), {"base": record})
     return part.id

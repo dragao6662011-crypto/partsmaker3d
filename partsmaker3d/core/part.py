@@ -51,6 +51,8 @@ class Part:
     base_mesh: trimesh.Trimesh | None = None  # malha sem encaixes (None = sem encaixes)
     # parâmetros de peças geradas pelo programa (ex.: base/totem), para poder editá-las depois
     params: dict | None = field(default=None, compare=False)
+    # malha antes dos furos de pino feitos por uma base (para refazer os furos ao editar a base)
+    fit_source: trimesh.Trimesh | None = field(default=None, compare=False)
 
     def with_(self, **changes) -> "Part":
         return replace(self, **changes)

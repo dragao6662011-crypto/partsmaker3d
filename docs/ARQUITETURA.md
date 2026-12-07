@@ -315,3 +315,9 @@ descarta as que enfraqueceriam a peça.
 5. Avisos: abertura morfológica de 0,4 mm detecta traços finos; o contorno da face detecta texto
    fora da borda; a espessura ao longo da normal impede gravação que atravesse a peça.
 6. A peça guarda seus parâmetros (`Part.params`), salvos no `.pm3d`, para ser editada depois.
+7. **Encaixe do boneco** (`_fit_figure`): a parte da peça abaixo do topo da base é projetada em XY
+   (`Manifold.project`), aumentada pela folga do perfil de tolerância e subtraída da base (rebaixo).
+   Os pinos ficam no centro do maior círculo que cabe em cada pé (contato de 1 mm), com diâmetro
+   automático respeitando a parede mínima do perfil; o furo no pé só é aceito se ficar inteiro dentro dele.
+   A malha do boneco sem furos fica em `Part.fit_source` (salva no projeto), então editar a base
+   refaz os furos do zero e desligar os pinos devolve o boneco original.

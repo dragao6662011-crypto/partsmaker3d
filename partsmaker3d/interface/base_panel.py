@@ -3,12 +3,13 @@ from __future__ import annotations
 
 from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtWidgets import (
-    QComboBox, QDoubleSpinBox, QFormLayout, QHBoxLayout, QLabel, QListWidget,
+    QCheckBox, QComboBox, QDoubleSpinBox, QFormLayout, QHBoxLayout, QLabel, QListWidget,
     QPlainTextEdit, QPushButton, QScrollArea, QSpinBox, QVBoxLayout, QWidget,
 )
 
 from ..bases.base_builder import ALIGNS, FACES, FLAT_SIDE_SHAPES, MODES, SHAPES, BaseSpec, TextSpec
 from ..bases.fonts import default_font, system_fonts
+from ..connectors.tolerance import FIT_PRESS, FIT_SLIDE, load_profiles
 from . import theme
 from .panels import section
 
@@ -100,6 +101,71 @@ class BasePanel(QWidget):
         self.sides.valueChanged.connect(self._changed)
         lay.addLayout(self.form)
 
+        # ------------------------------------------------------------ posição
+        lay.addWidget(section("Posição"))
+        self.pos_form = QFormLayout()
+        self.pos_form.setLabelAlignment(Qt.AlignRight)
+        self.off_x = _spin(-2000, 2000, 1)
+        self.off_x.setToolTip("Mover a base para a esquerda/direita em relação ao boneco")
+        self.off_y = _spin(-2000, 2000, 1)
+        self.off_y.setToolTip("Mover a base para a frente/trás em relação ao boneco")
+        self.rot = _spin(-180, 180, 5, "°")
+        self.rot.setToolTip("Girar a base em volta do boneco (vista de cima)")
+        self.seat = QCheckBox("Boneco apoiado na base (altura automática)")
+        self.seat.setToolTip("Encosta o topo da base (ou o fundo do rebaixo) na sola do boneco")
+        self.off_z = _spin(-2000, 2000, 1)
+        self.off_z.setToolTip("Altura da sola da base")
+        self.center_btn = QPushButton("Centralizar sob o boneco")
+        self.center_btn.clicked.connect(self._center)
+        self.pos_form.addRow("Esquerda/direita:", self.off_x)
+        self.pos_form.addRow("Frente/trás:", self.off_y)
+        self.pos_form.addRow("Girar a base:", self.rot)
+        self.pos_form.addRow(self.seat)
+        self.pos_form.addRow("Altura da sola:", self.off_z)
+        self.pos_form.addRow(self.center_btn)
+        for w in (self.off_x, self.off_y, self.rot, self.off_z):
+            w.valueChanged.connect(self._changed)
+        self.seat.toggled.connect(self._seat_toggled)
+        lay.addLayout(self.pos_form)
+
+        # ------------------------------------------------------------ encaixe
+        self.fit_title = section("Encaixe do boneco")
+        lay.addWidget(self.fit_title)
+        self.fit_box = QWidget()
+        ff = QFormLayout(self.fit_box)
+        ff.setContentsMargins(0, 0, 0, 0)
+        ff.setLabelAlignment(Qt.AlignRight)
+        self.pocket = QCheckBox("Rebaixo com o formato dos pés")
+        self.pocket.setToolTip("Cava na base o contorno exato dos pés (com folga), para o boneco encaixar")
+        self.pocket_depth = _spin(0.4, 50, 0.5)
+        self.pins = QCheckBox("Pino em cada pé")
+        self.pins.setToolTip("Pino na base e furo no pé do boneco, no meio de cada pé")
+        self.pin_d = _spin(0, 20, 0.5)
+        self.pin_d.setSpecialValueText("automático")
+        self.pin_d.setToolTip("Diâmetro do pino. Automático: o maior que cabe com parede segura")
+        self.pin_h = _spin(1, 50, 0.5)
+        self.profile = QComboBox()
+        for prof in load_profiles():
+            self.profile.addItem(prof.name, prof.name)
+        self.fit_kind = QComboBox()
+        self.fit_kind.addItem("Deslizante (monta e desmonta)", FIT_SLIDE)
+        self.fit_kind.addItem("Pressão (fica preso)", FIT_PRESS)
+        ff.addRow(self.pocket)
+        ff.addRow("Profundidade do rebaixo:", self.pocket_depth)
+        ff.addRow(self.pins)
+        ff.addRow("Diâmetro do pino:", self.pin_d)
+        ff.addRow("Altura do pino:", self.pin_h)
+        ff.addRow("Material:", self.profile)
+        ff.addRow("Ajuste:", self.fit_kind)
+        self.fit_form = ff
+        for w in (self.pocket, self.pins):
+            w.toggled.connect(self._fit_toggled)
+        for w in (self.pocket_depth, self.pin_d, self.pin_h):
+            w.valueChanged.connect(self._changed)
+        for w in (self.profile, self.fit_kind):
+            w.currentIndexChanged.connect(self._changed)
+        lay.addWidget(self.fit_box)
+
         # ------------------------------------------------------------ textos
         lay.addWidget(section("Textos"))
         self.text_list = QListWidget()
@@ -182,6 +248,7 @@ class BasePanel(QWidget):
         btns.addWidget(self.ok_btn, 1)
         outer.addLayout(btns)
         self._fonts_loaded = False
+        self._anchor = None  # centro (x, y) da pegada do boneco, ou None
 
     # ------------------------------------------------------------ fontes
     def _ensure_fonts(self) -> None:
@@ -204,9 +271,11 @@ class BasePanel(QWidget):
         self.t_font.setCurrentIndex(max(i, 0))
 
     # ------------------------------------------------------------ estado
-    def start(self, spec: BaseSpec, title: str, editing: bool = False) -> None:
+    def start(self, spec: BaseSpec, title: str, editing: bool = False, anchor=None) -> None:
+        """``anchor``: centro (x, y) do boneco; as posições são mostradas em relação a ele."""
         self._ensure_fonts()
         self._spec = spec
+        self._anchor = None if anchor is None else (float(anchor[0]), float(anchor[1]))
         self.target.setText(title)
         self.ok_btn.setText("Atualizar" if editing else "Criar")
         self.ok_btn.setToolTip("Aplicar as mudanças na peça" if editing else "Criar a peça no projeto")
@@ -222,6 +291,20 @@ class BasePanel(QWidget):
             self.chamfer.setValue(spec.chamfer)
             self.chamfer_angle.setValue(spec.chamfer_angle)
             self.lean.setValue(spec.lean)
+            ax, ay = self._anchor or (0.0, 0.0)
+            self.off_x.setValue(spec.center[0] - ax)
+            self.off_y.setValue(spec.center[1] - ay)
+            self.off_z.setValue(spec.center[2])
+            self.rot.setValue(spec.rotation)
+            has_target = self._anchor is not None and bool(spec.target_id)
+            self.seat.setChecked(spec.seat and has_target)
+            self.pocket.setChecked(spec.pocket)
+            self.pocket_depth.setValue(spec.pocket_depth)
+            self.pins.setChecked(spec.pins)
+            self.pin_d.setValue(spec.pin_diameter)
+            self.pin_h.setValue(spec.pin_height)
+            self.profile.setCurrentIndex(max(0, self.profile.findData(spec.profile)))
+            self.fit_kind.setCurrentIndex(max(0, self.fit_kind.findData(spec.fit)))
             self._update_rows()
             self.text_list.clear()
             for t in spec.texts:
@@ -237,13 +320,29 @@ class BasePanel(QWidget):
 
     def spec(self) -> BaseSpec:
         s = self._spec
+        ax, ay = self._anchor or (0.0, 0.0)
+        has_target = self._anchor is not None and bool(s.target_id)
         return BaseSpec(
             shape=self.shape.currentData(), width=self.width.value(), depth=self.depth.value(),
             height=self.height.value(), sides=self.sides.value(), corner_radius=self.corner.value(),
             taper=self.taper.value(), chamfer=self.chamfer.value(), chamfer_angle=self.chamfer_angle.value(),
             lean=self.lean.value() if self.shape.currentData() == "totem" else 0.0,
-            center=tuple(s.center), texts=[TextSpec(**vars(t)) for t in s.texts],
+            center=(ax + self.off_x.value(), ay + self.off_y.value(), self.off_z.value()),
+            rotation=self.rot.value(), texts=[TextSpec(**vars(t)) for t in s.texts],
+            target_id=s.target_id if has_target else None, seat=self.seat.isChecked() and has_target,
+            pocket=self.pocket.isChecked() and has_target, pocket_depth=self.pocket_depth.value(),
+            pins=self.pins.isChecked() and has_target, pin_diameter=self.pin_d.value(),
+            pin_height=self.pin_h.value(), profile=self.profile.currentData() or "PLA",
+            fit=self.fit_kind.currentData() or FIT_SLIDE,
         )
+
+    def set_seat_height(self, z: float) -> None:
+        """Mostra a altura calculada (altura automática) sem disparar outra prévia."""
+        self._loading = True
+        try:
+            self.off_z.setValue(z)
+        finally:
+            self._loading = False
 
     def set_info(self, html: str, ok: bool = True) -> None:
         self.info.setText(html)
@@ -260,6 +359,19 @@ class BasePanel(QWidget):
         }
         for w, visible in rows.items():
             self.form.setRowVisible(w, visible)
+        has_target = self._anchor is not None and bool(self._spec.target_id)
+        self.fit_title.setVisible(has_target)
+        self.fit_box.setVisible(has_target)
+        self.seat.setVisible(has_target)
+        self.center_btn.setVisible(has_target)
+        self.pos_form.labelForField(self.off_x).setText("Esquerda/direita:" if has_target else "Posição X:")
+        self.pos_form.labelForField(self.off_y).setText("Frente/trás:" if has_target else "Posição Y:")
+        self.off_z.setEnabled(not self.seat.isChecked())
+        self.fit_form.setRowVisible(self.pocket_depth, self.pocket.isChecked())
+        for w in (self.pin_d, self.pin_h):
+            self.fit_form.setRowVisible(w, self.pins.isChecked())
+        self.fit_form.setRowVisible(self.profile, self.pocket.isChecked() or self.pins.isChecked())
+        self.fit_form.setRowVisible(self.fit_kind, self.pocket.isChecked() or self.pins.isChecked())
         self.form.labelForField(self.width).setText("Diâmetro:" if shape in ("redonda", "poligono") else "Largura:")
         self.form.labelForField(self.depth).setText("Espessura:" if shape == "totem" else "Profundidade:")
 
@@ -282,8 +394,12 @@ class BasePanel(QWidget):
                 for w, v in ((self.width, b.width), (self.depth, b.depth), (self.height, b.height)):
                     w.setValue(v)
             if shape not in FLAT_SIDE_SHAPES:
+                half = (self.width.value() if shape == "redonda" else self.depth.value()) / 2
                 for txt in self._spec.texts:
-                    txt.face = "topo"
+                    if txt.face != "topo":
+                        txt.face = "topo"
+                        if self._spec.target_id:  # perto da borda da frente, longe dos pés
+                            txt.offset_v = -(half - txt.size * 1.3)
             self._update_rows()
         finally:
             self._loading = False
@@ -293,6 +409,25 @@ class BasePanel(QWidget):
     def _changed(self, *_):
         if not self._loading:
             self._timer.start()
+
+    def _seat_toggled(self, *_):
+        self._update_rows()
+        self._changed()
+
+    def _fit_toggled(self, *_):
+        if self.pocket.isChecked() and not self.seat.isChecked():
+            self.seat.setChecked(True)
+        self._update_rows()
+        self._changed()
+
+    def _center(self):
+        self._loading = True
+        try:
+            self.off_x.setValue(0.0)
+            self.off_y.setValue(0.0)
+        finally:
+            self._loading = False
+        self._changed()
 
     # ------------------------------------------------------------ textos
     @staticmethod

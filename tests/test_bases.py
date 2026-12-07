@@ -125,3 +125,79 @@ def test_spec_for_part_sits_under_model():
     spec = spec_for_part(np.array([[-12, -8, 5], [12, 8, 105]]))
     assert spec.width >= 34 and spec.depth >= 26
     assert np.isclose(spec.center[2] + spec.height, 5)
+
+
+def _figure():
+    """Boneco simples: duas pernas (cilindros) e um corpo, com sola em z = 10."""
+    import trimesh
+    legs = [trimesh.creation.cylinder(radius=4, height=20, sections=48) for _ in range(2)]
+    legs[0].apply_translation((-8, 0, 20))
+    legs[1].apply_translation((8, 0, 20))
+    body_ = trimesh.creation.box((30, 14, 20))
+    body_.apply_translation((0, 0, 38))
+    return trimesh.boolean.union(legs + [body_], engine="manifold")
+
+
+def test_pocket_and_pins_follow_the_feet():
+    fig = _figure()
+    spec = spec_for_part(fig.bounds, target_id="boneco")
+    spec.texts = []
+    spec.pocket, spec.pins, spec.pocket_depth, spec.pin_height = True, True, 2.0, 6.0
+    r = build_base(spec, fig)
+    assert r.mesh.is_watertight and not r.warnings, r.warnings
+    # base encostada: topo 2 mm acima da sola, fundo do rebaixo na sola
+    assert np.isclose(r.spec.center[2] + spec.height, 10 + 2)
+    assert len(r.figure_holes) == 2
+    assert {round(h["x"]) for h in r.figure_holes} == {-8, 8}
+    assert r.figure_mesh.is_watertight and r.figure_mesh.volume < fig.volume
+    # o rebaixo tem o formato do pé: no centro do pé, entre o pino e a borda do pé há vazio na base
+    from partsmaker3d.bases.base_builder import from_trimesh
+    base = from_trimesh(r.mesh)
+    probe = base.slice(11.0)  # dentro do rebaixo
+    import manifold3d as mf
+    ring = mf.CrossSection.circle(3.5, 48).translate((8, 0)) - mf.CrossSection.circle(2.5, 48).translate((8, 0))
+    assert (ring ^ probe).area() < 0.05 * ring.area()
+    # pino sobe acima do fundo do rebaixo
+    assert r.mesh.bounds[1][2] > 10 + 5
+
+
+def test_pins_rejected_on_tiny_feet_and_pocket_too_deep():
+    import trimesh
+    fig = trimesh.creation.cylinder(radius=1.2, height=10, sections=32)
+    fig.apply_translation((0, 0, 5))
+    spec = spec_for_part(fig.bounds, target_id="x")
+    spec.texts, spec.pins = [], True
+    r = build_base(spec, fig)
+    assert any("pequeno demais" in w for w in r.warnings) and r.figure_mesh is None
+    spec.pins, spec.pocket, spec.pocket_depth = False, True, spec.height
+    with pytest.raises(BaseError, match="rebaixo"):
+        build_base(spec, fig)
+
+
+def test_document_pins_edit_and_restore(tmp_path):
+    from partsmaker3d.core.part import Part
+    doc = Document()
+    fig = Part(name="boneco", mesh=_figure())
+    doc.apply("add", doc.state.with_parts([fig]))
+    spec = spec_for_part(fig.bounds, target_id=fig.id)
+    spec.texts, spec.pins = [], True
+    pid = ops.apply_base(doc, ops.compute_base(spec, ops.base_target(doc, spec)))
+    f = doc.state.part(fig.id)
+    assert f.fit_source is not None and f.mesh.volume < fig.mesh.volume
+    # editar sem pinos: o boneco volta exatamente ao original
+    spec2 = ops.base_spec_of(doc.state.part(pid))
+    spec2.pins = False
+    ops.apply_base(doc, ops.compute_base(spec2, ops.base_target(doc, spec2)), replace_id=pid)
+    f = doc.state.part(fig.id)
+    assert f.fit_source is None and np.isclose(f.mesh.volume, fig.mesh.volume)
+    doc.undo()
+    assert doc.state.part(fig.id).fit_source is not None
+    # salvar/abrir mantém a malha sem furos
+    loaded = open_project(save_project(doc, str(tmp_path / "p.pm3d")))
+    assert np.isclose(loaded.state.part(fig.id).fit_source.volume, fig.mesh.volume)
+
+
+def test_base_rotation():
+    spec = BaseSpec(width=60, depth=20, height=5, rotation=90)
+    r = build_base(spec)
+    assert np.isclose(r.mesh.extents[0], 20) and np.isclose(r.mesh.extents[1], 60)

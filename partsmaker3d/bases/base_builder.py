@@ -89,7 +89,18 @@ class BaseSpec:
     chamfer_angle: float = 45.0  # graus em relação à horizontal
     lean: float = 0.0  # totem: inclinação para trás, graus
     center: tuple = (0.0, 0.0, 0.0)  # centro da sola (mm)
+    rotation: float = 0.0  # giro da base em torno do eixo Z, graus
     texts: list = field(default_factory=list)
+    # ---- encaixe do boneco (peça alvo) na base
+    target_id: str | None = None  # peça que fica em cima da base
+    seat: bool = True  # altura automática: o boneco apoiado no topo (ou no fundo do rebaixo)
+    pocket: bool = False  # rebaixo com o formato dos pés
+    pocket_depth: float = 2.0  # mm
+    pins: bool = False  # pino em cada pé (base) e furo no pé (boneco)
+    pin_diameter: float = 0.0  # 0 = automático pelo tamanho de cada pé
+    pin_height: float = 5.0  # mm
+    profile: str = "PLA"  # perfil de tolerância (mesmo dos encaixes)
+    fit: str = "deslizante"
 
     def to_dict(self) -> dict:
         d = asdict(self)
@@ -123,10 +134,15 @@ class BaseResult:
     spec: BaseSpec
     warnings: list[str]
     volume: float
+    # boneco com os furos dos pinos (None = boneco não muda)
+    figure_mesh: trimesh.Trimesh | None = None
+    figure_holes: list = field(default_factory=list)  # furos aplicados (x, y, raio, z0, z1)
+    figure_cuts: object = None  # sólido dos furos (Manifold), para aplicar também em outras malhas
+    fit_notes: list = field(default_factory=list)
 
 
 def _mm(x: float) -> str:
-    return f"{x:.1f}".rstrip("0").rstrip(".").replace(".", ",") + " mm"
+    return f"{x:.2f}".rstrip("0").rstrip(".").replace(".", ",") + " mm"
 
 
 # ------------------------------------------------------------------ forma
@@ -224,14 +240,12 @@ def body(spec: BaseSpec):
 def to_trimesh(m) -> trimesh.Trimesh:
     mesh = m.to_mesh64() if hasattr(m, "to_mesh64") else m.to_mesh()
     verts = np.asarray(mesh.vert_properties, dtype=np.float64)[:, :3]
-    return trimesh.Trimesh(verts, np.asarray(mesh.tri_verts, dtype=np.int64), process=True)
+    return trimesh.Trimesh(verts, np.asarray(mesh.tri_verts, dtype=np.int64), process=False, validate=False)
 
 
 def from_trimesh(mesh: trimesh.Trimesh):
-    cls = getattr(mf, "Mesh64", None) or mf.Mesh
-    dtype = np.float64 if cls is getattr(mf, "Mesh64", None) else np.float32
-    return mf.Manifold(cls(vert_properties=np.asarray(mesh.vertices, dtype=dtype),
-                           tri_verts=np.asarray(mesh.faces, dtype=np.uint32)))
+    return mf.Manifold(mf.Mesh64(vert_properties=np.array(mesh.vertices, dtype=np.float64, order="C", copy=True),
+                                 tri_verts=np.array(mesh.faces, dtype=np.uint64, order="C", copy=True)))
 
 
 # ------------------------------------------------------------------ faces
@@ -334,8 +348,14 @@ def check_text(t: TextSpec, cs, frame: FaceFrame, n: int) -> list[str]:
     return warns
 
 
-def build_base(spec: BaseSpec) -> BaseResult:
-    """Gera a malha final (pesado: rodar em segundo plano). Lança BaseError."""
+def build_base(spec: BaseSpec, figure: trimesh.Trimesh | None = None,
+               figure_had_holes: bool = False) -> BaseResult:
+    """Gera a malha final (pesado: rodar em segundo plano). Lança BaseError.
+
+    ``figure`` é a peça que fica em cima da base (para o rebaixo e os pinos), sem
+    furos de pino. ``figure_had_holes``: uma versão anterior desta base furou a
+    peça; o resultado traz a peça de volta mesmo que agora não haja pinos.
+    """
     _require_manifold()
     solid = body(spec)
     shape_mesh = to_trimesh(solid)
@@ -369,24 +389,156 @@ def build_base(spec: BaseSpec) -> BaseResult:
         solid = solid - mf.Manifold.batch_boolean(engravings, mf.OpType.Add)
     if solid.status() != mf.Error.NoError or solid.is_empty():
         raise BaseError("A geometria da base não ficou válida. Tente outra fonte ou tamanho.")
+    if spec.rotation:
+        solid = solid.rotate((0.0, 0.0, float(spec.rotation)))
+    fit = None
+    if figure is not None:
+        fig = from_trimesh(figure)
+        if spec.seat:
+            sink = spec.pocket_depth if spec.pocket else 0.0
+            minz = fig.bounding_box()[2]
+            spec.center = (float(spec.center[0]), float(spec.center[1]), float(minz + sink - spec.height))
+        fit = (fig, bool(figure_had_holes))
     cx, cy, cz = (float(x) for x in spec.center)
     solid = solid.translate((cx, cy, cz))
+    figure_mesh, holes, notes, cuts = None, [], [], None
+    if fit is not None:
+        solid, figure_mesh, holes, notes, cuts = _fit_figure(spec, solid, *fit, warnings)
+    elif spec.pocket or spec.pins:
+        warnings.append("O encaixe dos pés foi ignorado: não há peça em cima da base. "
+                        "Selecione o boneco antes de abrir Base / Totem.")
     mesh = to_trimesh(solid)
     if not mesh.is_watertight or mesh.volume <= 0:
         raise BaseError("A base gerada não ficou fechada. Tente outra fonte ou tamanho.")
     loose = len(solid.decompose())
     if loose > 1:
         warnings.append(f"A peça ficou com {loose} partes soltas (por exemplo, texto fora da base).")
-    return BaseResult(mesh=mesh, spec=spec, warnings=warnings, volume=float(mesh.volume))
+    return BaseResult(mesh=mesh, spec=spec, warnings=warnings, volume=float(mesh.volume),
+                      figure_mesh=figure_mesh, figure_holes=holes, figure_cuts=cuts, fit_notes=notes)
 
 
-def spec_for_part(bounds, margin: float = 10.0) -> BaseSpec:
+def spec_for_part(bounds, margin: float = 10.0, target_id: str | None = None) -> BaseSpec:
     """Sugere uma base sob uma peça: um pouco maior que a pegada e encostada embaixo."""
     lo, hi = np.asarray(bounds, float)
     w = math.ceil((hi[0] - lo[0] + margin) / 5) * 5
     d = math.ceil((hi[1] - lo[1] + margin) / 5) * 5
     h = 8.0
     spec = BaseSpec(width=float(w), depth=float(d), height=h, chamfer=1.0,
-                    center=(float((lo[0] + hi[0]) / 2), float((lo[1] + hi[1]) / 2), float(lo[2] - h)))
+                    center=(float((lo[0] + hi[0]) / 2), float((lo[1] + hi[1]) / 2), float(lo[2] - h)),
+                    target_id=target_id)
     spec.texts = [TextSpec(face="frente", size=min(5.0, h * 0.6), depth=0.6)]
+    return spec
+
+
+# ------------------------------------------------------------ encaixe dos pés
+def _profile(spec: BaseSpec):
+    from ..connectors.tolerance import get_profile
+    prof = get_profile(spec.profile)
+    return prof.clearance(spec.fit), prof.depth_clearance, prof.min_wall
+
+
+def _slab(fig, z0: float, z1: float):
+    lo = fig.bounding_box()
+    box = mf.Manifold.cube((lo[3] - lo[0] + 2, lo[4] - lo[1] + 2, z1 - z0)).translate((lo[0] - 1, lo[1] - 1, z0))
+    return fig ^ box
+
+
+def foot_print(fig, height: float = 1.0):
+    """Contorno 2D do que encosta na mesa: a parte de baixo da peça (``height`` mm) vista de cima."""
+    minz = fig.bounding_box()[2]
+    return _slab(fig, minz - 1.0, minz + height).project()
+
+
+def _centroid(cs) -> np.ndarray:
+    total, acc = 0.0, np.zeros(2)
+    for poly in cs.to_polygons():
+        p = np.asarray(poly, float)
+        q = np.roll(p, -1, axis=0)
+        cross = p[:, 0] * q[:, 1] - q[:, 0] * p[:, 1]
+        total += cross.sum() / 2
+        acc += ((p + q) * cross[:, None]).sum(axis=0) / 6
+    return acc / total if abs(total) > 1e-12 else np.zeros(2)
+
+
+def inscribed(cs) -> tuple[np.ndarray, float]:
+    """Centro e raio aproximados do maior círculo que cabe no contorno."""
+    lo, hi = 0.0, max(cs.bounds()[2] - cs.bounds()[0], cs.bounds()[3] - cs.bounds()[1])
+    for _ in range(18):
+        mid = (lo + hi) / 2
+        if cs.offset(-mid, mf.JoinType.Round, circular_segments=24).area() > 1e-6:
+            lo = mid
+        else:
+            hi = mid
+    core = cs.offset(-lo * 0.9, mf.JoinType.Round, circular_segments=24)
+    return _centroid(core if core.area() > 1e-9 else cs), lo
+
+
+def _fit_figure(spec: BaseSpec, solid, fig, had_holes: bool, warnings: list):
+    clearance, depth_clear, min_wall = _profile(spec)
+    notes: list[str] = []
+    fb = fig.bounding_box()
+    minz = fb[2]
+    top = float(spec.center[2] + spec.height)
+    contact = foot_print(fig, 1.0)
+    if contact.is_empty():
+        raise BaseError("Não encontrei a parte de baixo da peça para fazer o encaixe.")
+    top_outline = solid.slice(top - 0.01)
+    if (contact - top_outline).area() > 0.02 * contact.area():
+        warnings.append("Os pés passam da borda da base. Aumente a base ou ajuste a posição.")
+    if top - minz > 0.05 and not spec.pocket:
+        warnings.append("O boneco não está encostado na base. Ligue a altura automática.")
+    if spec.pocket:
+        if spec.pocket_depth > spec.height - 1.2:
+            raise BaseError("O rebaixo é mais fundo que a base aguenta. "
+                            "Deixe pelo menos 1,2 mm de fundo (diminua o rebaixo ou aumente a altura).")
+        sunk = _slab(fig, minz - 1.0, max(top, minz + 0.2) + 0.01).project()
+        hole = sunk.offset(clearance, mf.JoinType.Round, circular_segments=32)
+        cav = mf.Manifold.extrude(hole, (top + 1.0) - (minz - depth_clear * 0.0)).translate((0, 0, minz))
+        solid = solid - cav
+        notes.append(f"Rebaixo de {_mm(spec.pocket_depth)} com o formato dos pés e folga de {_mm(clearance)}.")
+    figure_mesh, holes, all_cuts = None, [], None
+    if spec.pins:
+        pins, cuts = [], []
+        feet = [c for c in contact.decompose() if c.area() > 1.0]
+        for i, foot in enumerate(feet, start=1):
+            center, r_in = inscribed(foot)
+            r = spec.pin_diameter / 2 if spec.pin_diameter > 0 else round(min(3.0, max(1.0, 0.45 * r_in)) * 2, 1) / 2
+            if r + clearance + min_wall > r_in + 1e-6:
+                warnings.append(f"Pé {i}: pequeno demais para um pino de {_mm(2 * r)} "
+                                f"(cabe até {_mm(max(0.0, 2 * (r_in - clearance - min_wall)))}). Sem pino nele.")
+                continue
+            h = spec.pin_height
+            x, y = float(center[0]), float(center[1])
+            hole = {"x": x, "y": y, "r": r + clearance, "z0": minz, "z1": minz + h + depth_clear}
+            cyl = mf.Manifold.cylinder(hole["z1"] - hole["z0"], hole["r"], hole["r"], 48).translate((x, y, minz))
+            upper = cyl ^ mf.Manifold.cube((4 * r + 4, 4 * r + 4, h + 2)).translate((x - 2 * r - 2, y - 2 * r - 2,
+                                                                                   minz + 1.0))
+            if (upper - fig).volume() > 0.02 * max(upper.volume(), 1e-9):
+                warnings.append(f"Pé {i}: o furo de {_mm(h)} sairia pela lateral do pé. "
+                                "Diminua a altura do pino.")
+                continue
+            pin = mf.Manifold.cylinder(h + 0.5, r, r * 0.85, 48).translate((x, y, minz - 0.5))
+            pins.append(pin)
+            cuts.append(mf.Manifold.cylinder(hole["z1"] - minz + 1.0, hole["r"], hole["r"], 48)
+                        .translate((x, y, minz - 1.0)))
+            holes.append(hole)
+        if pins:
+            solid = mf.Manifold.batch_boolean([solid] + pins, mf.OpType.Add)
+            all_cuts = mf.Manifold.batch_boolean(cuts, mf.OpType.Add)
+            fig = fig - all_cuts
+            notes.append(f"{len(pins)} pino(s) de {_mm(2 * (holes[0]['r'] - clearance))}, furo no boneco com "
+                         f"folga de {_mm(clearance)}.")
+        elif feet:
+            warnings.append("Nenhum pé teve espaço para pino.")
+    if holes or had_holes:
+        figure_mesh = to_trimesh(fig)
+        if not figure_mesh.is_watertight:
+            raise BaseError("O boneco não ficou fechado depois dos furos dos pinos. O projeto não foi alterado.")
+    return solid, figure_mesh, holes, notes, all_cuts
+
+
+def place_spec(spec: BaseSpec, bounds) -> BaseSpec:
+    """Centraliza a base sob a pegada da peça (X/Y)."""
+    lo, hi = np.asarray(bounds, float)
+    spec.center = (float((lo[0] + hi[0]) / 2), float((lo[1] + hi[1]) / 2), float(spec.center[2]))
     return spec

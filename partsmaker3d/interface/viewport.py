@@ -85,6 +85,7 @@ class Viewport(QWidget):
         self._part_meshes: dict[str, object] = {}
         self._visible: dict[str, bool] = {}
         self._preview_hidden: str | None = None  # peça escondida durante a prévia de base/totem
+        self._preview_ghost: str | None = None  # boneco translúcido durante a prévia de base/totem
 
     # --------------------------------------------------------------- cena
     def _add_lights(self) -> None:
@@ -159,7 +160,7 @@ class Viewport(QWidget):
         else:
             prop.SetColor(*self._colors.get(pid, (0.8, 0.8, 0.8)))
             prop.SetAmbient(0.05)
-        prop.SetOpacity(0.3 if pid in self._ghost else 1.0)
+        prop.SetOpacity(0.3 if pid in self._ghost else 0.45 if pid == self._preview_ghost else 1.0)
 
     def set_selection(self, ids) -> None:
         self._selected = set(ids)
@@ -890,11 +891,14 @@ class Viewport(QWidget):
     # ----------------------------------------------------- prévia de peça nova
     PREVIEW_COLOR = (0.42, 0.85, 0.55)
 
-    def begin_preview(self, hide_id: str | None = None) -> None:
-        """Entra no modo de prévia (base/totem). ``hide_id`` esconde a peça sendo editada."""
+    def begin_preview(self, hide_id: str | None = None, ghost_id: str | None = None) -> None:
+        """Entra no modo de prévia (base/totem). ``hide_id`` esconde a peça sendo editada;
+        ``ghost_id`` deixa o boneco translúcido para ver o rebaixo e os pinos."""
         self._preview_hidden = hide_id
+        self._preview_ghost = ghost_id
         if hide_id in self._actors:
             self._actors[hide_id].SetVisibility(False)
+        self._apply_color(ghost_id) if ghost_id in self._actors else None
         self.plotter.render()
 
     def show_preview(self, mesh, reset_camera: bool = False) -> None:
@@ -915,6 +919,10 @@ class Viewport(QWidget):
         self.plotter.remove_actor("base-preview", render=False)
         hidden = self._preview_hidden
         self._preview_hidden = None
+        ghost = self._preview_ghost
+        self._preview_ghost = None
+        if ghost in self._actors:
+            self._apply_color(ghost)
         if hidden in self._actors:
             self._actors[hidden].SetVisibility(self._visible.get(hidden, True))
         self.plotter.render()

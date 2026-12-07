@@ -471,3 +471,31 @@ def test_base_flow(win, qtbot):
     win.start_base()
     win.cancel_base()
     assert not win._base_mode and len(win.doc.history.labels()) >= 2
+
+
+def test_base_fit_flow(win, qtbot, models):
+    win.ask_import_options = lambda r, reps: ImportOptions(y_up_to_z_up=True, target_height_mm=100)
+    win.open_model(str(models / "boneco_teste.glb"))
+    wait_idle(qtbot, win)
+    fig = win.doc.parts[0]
+    win.selected = [fig.id]
+    win.start_base()
+    p = win.base_panel
+    assert p.fit_box.isVisible() and p.seat.isChecked()
+    p.pocket.setChecked(True)
+    p.pins.setChecked(True)
+    p.off_x.setValue(2.0)
+    qtbot.wait(300)
+    wait_idle(qtbot, win)
+    qtbot.waitUntil(lambda: p.ok_btn.isEnabled(), timeout=20000)
+    assert "Rebaixo" in p.info.text() and "pino" in p.info.text()
+    win.confirm_base()
+    wait_idle(qtbot, win)
+    base = win.doc.parts[1]
+    f = win.doc.state.part(fig.id)
+    assert f.fit_source is not None and f.mesh.is_watertight and base.mesh.is_watertight
+    spec = base.params["spec"]
+    assert spec["pocket"] and spec["pins"] and spec["target_id"] == fig.id
+    assert abs(spec["center"][0] - (fig.bounds[0][0] + fig.bounds[1][0]) / 2 - 2.0) < 1e-6
+    win.undo()  # um passo desfaz a base e os furos
+    assert len(win.doc.parts) == 1 and win.doc.parts[0].fit_source is None

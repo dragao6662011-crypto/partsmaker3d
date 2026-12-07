@@ -56,6 +56,8 @@ def save_project(doc: Document, path: str) -> str:
         entry["malha"] = f"malhas/{part.id}.npz"
         if part.base_mesh is not None:
             entry["malha_base"] = f"malhas_base/{part.id}.npz"
+        if part.fit_source is not None:
+            entry["malha_sem_furos_base"] = f"malhas_sem_furos/{part.id}.npz"
     manifest["original"]["armazenado"] = (
         f"original/{doc.original.filename}" if doc.original.data and doc.original.filename else None
     )
@@ -88,6 +90,10 @@ def _write_zip(tmp, manifest, doc):
         for part in doc.parts:
             if part.base_mesh is not None:
                 zf.writestr(f"malhas_base/{part.id}.npz", _mesh_bytes(part.base_mesh),
+                            compress_type=zipfile.ZIP_STORED)
+        for part in doc.parts:
+            if part.fit_source is not None:
+                zf.writestr(f"malhas_sem_furos/{part.id}.npz", _mesh_bytes(part.fit_source),
                             compress_type=zipfile.ZIP_STORED)
         for part in doc.original_parts:
             zf.writestr(f"original_malhas/{part.id}.npz", _mesh_bytes(part.mesh),
@@ -143,6 +149,8 @@ def _open_project(path: str) -> Document:
                 source=entry.get("origem", "projeto"), id=entry["id"],
                 base_mesh=_mesh_from_bytes(zf.read(entry["malha_base"])) if entry.get("malha_base") else None,
                 params=entry.get("parametros"),
+                fit_source=(_mesh_from_bytes(zf.read(entry["malha_sem_furos_base"]))
+                            if entry.get("malha_sem_furos_base") else None),
             ))
         originals = []
         for entry in manifest.get("original_malhas", []):

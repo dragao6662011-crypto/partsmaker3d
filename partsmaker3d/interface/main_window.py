@@ -108,11 +108,11 @@ def _safe_split(mesh, seg):
         return exc
 
 
-def _safe_base(spec):
+def _safe_base(spec, figure=None):
     """Gera a base em segundo plano; devolve BaseError em vez de lançar."""
     from ..bases.base_builder import BaseError
     try:
-        return ops.compute_base(spec)
+        return ops.compute_base(spec, figure)
     except BaseError as exc:
         return exc
 
@@ -1910,12 +1910,14 @@ class MainWindow(QMainWindow):
         from ..bases.base_builder import BaseSpec, TextSpec, spec_for_part
         part = self.doc.state.part(self.selected[0]) if len(self.selected) == 1 else None
         self._base_edit_id = None
+        if part is None and len(self.doc.parts) == 1 and not ops.is_base_part(self.doc.parts[0]):
+            part = self.doc.parts[0]
         if ops.is_base_part(part):
             spec = ops.base_spec_of(part)
             self._base_edit_id = part.id
             title = f"Editar “{part.name}”"
         elif part is not None:
-            spec = spec_for_part(part.bounds)
+            spec = spec_for_part(part.bounds, target_id=part.id)
             title = f"Base para “{part.name}”"
         elif self.doc.parts:
             spec = spec_for_part(self.doc.state.bounds())
@@ -1929,10 +1931,17 @@ class MainWindow(QMainWindow):
         self.base_dock.show()
         self.base_dock.raise_()
         self.viewport.set_selection([])
-        self.viewport.begin_preview(hide_id=self._base_edit_id)
+        target = ops.base_target(self.doc, spec)
+        anchor = None
+        if target is not None:
+            src = target.fit_source if target.fit_source is not None else target.mesh
+            lo, hi = src.bounds
+            anchor = ((lo[0] + hi[0]) / 2, (lo[1] + hi[1]) / 2)
+        self.viewport.begin_preview(hide_id=self._base_edit_id,
+                                    ghost_id=target.id if target is not None else None)
         self._update_actions()
         self.statusBar().showMessage("Ajuste a base e clique em Criar. Esc cancela.")
-        self.base_panel.start(spec, title, editing=self._base_edit_id is not None)
+        self.base_panel.start(spec, title, editing=self._base_edit_id is not None, anchor=anchor)
 
     def _on_base_spec(self, spec):
         if not self._base_mode:
@@ -1940,7 +1949,7 @@ class MainWindow(QMainWindow):
         self._base_gen += 1
         gen = self._base_gen
         self.base_panel.set_info("Gerando prévia…", ok=False)
-        run_task(_safe_base, spec, on_done=lambda res: self._base_preview_done(gen, res),
+        run_task(_safe_base, spec, ops.base_target(self.doc, spec), on_done=lambda res: self._base_preview_done(gen, res),
                  on_error=lambda m, tb: self._base_preview_done(gen, RuntimeError(m)))
 
     def _base_preview_done(self, gen, res):
@@ -1952,9 +1961,13 @@ class MainWindow(QMainWindow):
             return
         self.viewport.show_preview(res.mesh, reset_camera=self._base_reframe)
         self._base_reframe = False
+        if res.spec.seat:
+            self.base_panel.set_seat_height(res.spec.center[2])
         u = self.display_unit
         vol = f"{res.volume / 1000:.1f}".replace(".", ",")
         html = f"Tamanho: <b>{format_dims(res.mesh.extents, u)}</b><br>Volume: <b>{vol} cm³</b>"
+        if res.fit_notes:
+            html += "<br>" + "<br>".join(res.fit_notes)
         if res.warnings:
             items = "".join(f"<li>{w}</li>" for w in res.warnings)
             html += f"<ul style='color:{theme.WARN}; margin-left:-20px'>{items}</ul>"
@@ -1981,7 +1994,7 @@ class MainWindow(QMainWindow):
             return
         spec = self.base_panel.spec()
         self.set_busy("Gerando a base…")
-        run_task(_safe_base, spec, on_done=self._finish_base,
+        run_task(_safe_base, spec, ops.base_target(self.doc, spec), on_done=self._finish_base,
                  on_error=lambda m, tb: self._error("Falha ao gerar a base", m, tb))
 
     def _finish_base(self, res):

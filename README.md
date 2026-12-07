@@ -167,6 +167,15 @@ para cortes retos.
   esquerda, direita), posição, rotação, espaço entre letras, alinhamento e várias linhas. Acentos funcionam.
   Nas formas redondas e ovais o texto vai no topo.
 * Com uma peça selecionada, a base já nasce **do tamanho da pegada do modelo, encostada embaixo dele**.
+* **Posição**: mova a base para os lados e para frente/trás em relação ao boneco, gire-a em volta dele ou
+  clique em **Centralizar**. A altura é automática (boneco apoiado na base) ou manual.
+* **Encaixe do boneco**:
+  * **Rebaixo com o formato dos pés**: a base é cavada com o contorno exato do que encosta nela, com a
+    folga do perfil de material (PLA, PETG...) e a profundidade que você escolher.
+  * **Pino em cada pé**: um pino sai da base no meio de cada pé e o pé recebe o furo com folga. O diâmetro é
+    automático (o maior que deixa parede segura) ou escolhido por você. Pés pequenos demais são avisados.
+  * O boneco translúcido na prévia mostra o rebaixo e os pinos. Editar a base refaz os furos; desligar os
+    pinos devolve o boneco sem furos. Base e furos entram num único passo do Ctrl+Z.
 * **Prévia em verde** no 3D, atualizada a cada ajuste ([captura](docs/img/base_previa.png)). Nada entra no projeto antes de **Criar**.
 * Avisos de impressão em linguagem simples: letras com traço mais fino que 0,8 mm, letras menores que 3 mm,
   texto passando da borda da face, gravação que atravessaria a peça.
