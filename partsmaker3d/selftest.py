@@ -50,6 +50,16 @@ def run(window_test: bool = True) -> int:
             step("exportar STL", lambda: export_mesh(cut.positive, os.path.join(tmp, "a.stl")))
             assert os.path.getsize(os.path.join(tmp, "a.stl")) > 0
 
+        def base_with_text():
+            from .bases.base_builder import BaseSpec, TextSpec, build_base
+            spec = BaseSpec(width=60, depth=30, height=8, taper=8, chamfer=1,
+                            texts=[TextSpec("AÇÃO", size=8, depth=1.0),
+                                   TextSpec("2026", size=5, depth=0.6, face="frente", mode="gravado")])
+            r = build_base(spec)
+            assert r.mesh.is_watertight and r.volume > 0, "base inválida"
+            assert not any("caracteres" in w for w in r.warnings), r.warnings
+        step("base com texto em relevo e gravado", base_with_text)
+
         from .segmentation import sam
         if sam.available():
             from .segmentation.ai import AiViews

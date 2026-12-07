@@ -95,6 +95,7 @@ class Document:
                     "origem": p.source,
                     "dimensoes_mm": [round(float(x), 4) for x in p.extents],
                     "faces": int(len(p.mesh.faces)),
+                    **({"parametros": p.params} if p.params else {}),
                 }
                 for p in self.parts
             ],

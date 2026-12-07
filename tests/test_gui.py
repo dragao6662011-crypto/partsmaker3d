@@ -426,3 +426,76 @@ def test_parts_ai_click(win, qtbot, models):
     assert got[face] and 0 < got.sum() < 0.7 * len(got)
     win._seg_history(undo=True)
     assert (win._painter.seg.labels == new).sum() == 0
+
+
+def test_base_flow(win, qtbot):
+    from partsmaker3d.bases import fonts
+    if fonts.default_font() is None:
+        pytest.skip("nenhuma fonte instalada")
+    assert win.a_base.isEnabled()  # funciona mesmo sem modelo aberto
+    win.start_base()
+    assert win._base_mode and win.base_dock.isVisible()
+    assert not win.a_export.isEnabled() and not win.a_base.isEnabled()
+    wait_idle(qtbot, win)
+    qtbot.waitUntil(lambda: win.base_panel.ok_btn.isEnabled(), timeout=20000)
+    assert "Tamanho" in win.base_panel.info.text()
+    win.base_panel.add_text()
+    win.base_panel.t_text.setPlainText("OLÁ")
+    win.base_panel.t_mode.setCurrentIndex(win.base_panel.t_mode.findData("gravado"))
+    qtbot.wait(300)
+    wait_idle(qtbot, win)
+    win.confirm_base()
+    wait_idle(qtbot, win)
+    assert not win._base_mode and len(win.doc.parts) == 1
+    part = win.doc.parts[0]
+    assert part.mesh.is_watertight
+    spec = __import__("partsmaker3d.project.operations", fromlist=["x"]).base_spec_of(part)
+    assert [t.mode for t in spec.texts] == ["relevo", "gravado"]
+
+    # editar a base selecionada
+    win.selected = [part.id]
+    win.start_base()
+    assert win.base_panel.ok_btn.text() == "Atualizar"
+    wait_idle(qtbot, win)
+    win.base_panel.shape.setCurrentIndex(win.base_panel.shape.findData("redonda"))
+    qtbot.wait(300)
+    wait_idle(qtbot, win)
+    win.confirm_base()
+    wait_idle(qtbot, win)
+    assert len(win.doc.parts) == 1 and win.doc.parts[0].id == part.id
+    assert win.doc.parts[0].params["spec"]["shape"] == "redonda"
+    win.undo()
+    assert win.doc.parts[0].params["spec"]["shape"] == "retangular"
+
+    # cancelar não muda nada
+    win.start_base()
+    win.cancel_base()
+    assert not win._base_mode and len(win.doc.history.labels()) >= 2
+
+
+def test_base_fit_flow(win, qtbot, models):
+    win.ask_import_options = lambda r, reps: ImportOptions(y_up_to_z_up=True, target_height_mm=100)
+    win.open_model(str(models / "boneco_teste.glb"))
+    wait_idle(qtbot, win)
+    fig = win.doc.parts[0]
+    win.selected = [fig.id]
+    win.start_base()
+    p = win.base_panel
+    assert p.fit_box.isVisible() and p.seat.isChecked()
+    p.pocket.setChecked(True)
+    p.pins.setChecked(True)
+    p.off_x.setValue(2.0)
+    qtbot.wait(300)
+    wait_idle(qtbot, win)
+    qtbot.waitUntil(lambda: p.ok_btn.isEnabled(), timeout=20000)
+    assert "Rebaixo" in p.info.text() and "pino" in p.info.text()
+    win.confirm_base()
+    wait_idle(qtbot, win)
+    base = win.doc.parts[1]
+    f = win.doc.state.part(fig.id)
+    assert f.fit_source is not None and f.mesh.is_watertight and base.mesh.is_watertight
+    spec = base.params["spec"]
+    assert spec["pocket"] and spec["pins"] and spec["target_id"] == fig.id
+    assert abs(spec["center"][0] - (fig.bounds[0][0] + fig.bounds[1][0]) / 2 - 2.0) < 1e-6
+    win.undo()  # um passo desfaz a base e os furos
+    assert len(win.doc.parts) == 1 and win.doc.parts[0].fit_source is None

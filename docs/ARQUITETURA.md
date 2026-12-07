@@ -120,6 +120,9 @@ partsmaker3d/                 (raiz do repositório)
 │   │   ├── shapes.py         sólidos de pino, cavidade e ímã
 │   │   ├── builder.py        booleanas e validação (FASES 3 e 4)
 │   │   └── calibration.py    peça de calibração de folgas
+│   ├── bases/
+│   │   ├── fonts.py          fontes do sistema, contorno das letras (fontTools)
+│   │   └── base_builder.py   bases/totens (Manifold3D), textos em relevo/gravados, avisos
 │   ├── project/
 │   │   ├── document.py       documento aberto
 │   │   ├── history_manager.py desfazer/refazer
@@ -132,6 +135,7 @@ partsmaker3d/                 (raiz do repositório)
 │       ├── cut_panel.py      controles do corte por plano
 │       ├── connector_panel.py tela de encaixes
 │       ├── segment_panel.py  tela de separar em partes
+│       ├── base_panel.py     tela de bases, totens e textos
 │       ├── dialogs.py        assistente de importação, correção, tamanho, exportação
 │       ├── workers.py        tarefas em segundo plano
 │       └── theme.py          tema escuro e ícones
@@ -167,6 +171,7 @@ Projeto_Funko/
 | **2. Cortes** (feita) | Plano de corte interativo (mover, girar, inclinar, inverter, prévia), corte nos 3 eixos e inclinado com Manifold3D, tampas fechadas, validação das duas peças | Cortar a cabeça e obter duas malhas independentes e válidas |
 | **3. Encaixes** (feita) | Pino cilíndrico/retangular/cônico, cavidade subtraída de verdade, perfis de tolerância (PLA/PETG calibráveis), posicionamento manual e automático. Base para o módulo de encaixes adaptativos (análise da superfície de contato, seleção automática do tipo) | Imprimir cabeça e corpo e montar |
 | **4. Separar em partes** (feita) | Pintura das partes com identificação automática e pincel (pincel, inteligente, balde, retângulo, laço, apagar), corte local seguindo as cores. Identificação de cabeça, tronco, braços, pernas e base por regras geométricas, aprovação antes de cortar | Preparar um Funko completo |
+| **Bases e textos** (feita, 0.4.1) | Bases (retangular, redonda, oval, polígono) e totens com inclinação, chanfro e inclinação para trás; textos em relevo e gravados em qualquer face plana; prévia, avisos de impressão, edição posterior | Imprimir uma base com o nome do personagem |
 | **5. Automação** | Reconhecimento assistido, sugestões inteligentes; IA opcional e sempre com aprovação | - |
 | **6. Finalização** | Reparos avançados, exportação em lote, desempenho, instalador Windows (PyInstaller) | - |
 
@@ -294,3 +299,25 @@ inteira era reenviada à placa de vídeo, a tela redesenhada e o cursor recriado
 `ops.apply_split` troca a peça pelas novas num único passo do histórico e cria uma junta por ligação.
 As sugestões de encaixe passam por `ops.suggest_connectors`, que gera e valida cada opção e
 descarta as que enfraqueceriam a peça.
+
+## 11. Bases, totens e textos
+
+1. `BaseSpec` descreve a forma (contorno, medidas, inclinação, chanfro, inclinação do totem) e uma
+   lista de `TextSpec`. Tudo em mm.
+2. O sólido é o fecho convexo de três contornos empilhados (sola, início do chanfro, topo), cada um
+   obtido com `offset` do contorno da sola. Como todas as formas são convexas, isso dá faces retas e
+   exatas sem booleanas. O totem é inclinado com um cisalhamento (a sola continua em z = 0).
+3. As letras são lidas do arquivo da fonte com o fontTools (curvas divididas em segmentos, glifos
+   compostos decompostos, regra de preenchimento não-zero) e viram um `CrossSection`.
+4. Para cada texto é escolhida a face plana do sólido mais alinhada com a direção pedida; o texto é
+   extrudado ao longo da normal dessa face e somado (relevo, entrando 0,3 mm na base) ou subtraído
+   (gravado). Funciona também nas faces inclinadas.
+5. Avisos: abertura morfológica de 0,4 mm detecta traços finos; o contorno da face detecta texto
+   fora da borda; a espessura ao longo da normal impede gravação que atravesse a peça.
+6. A peça guarda seus parâmetros (`Part.params`), salvos no `.pm3d`, para ser editada depois.
+7. **Encaixe do boneco** (`_fit_figure`): a parte da peça abaixo do topo da base é projetada em XY
+   (`Manifold.project`), aumentada pela folga do perfil de tolerância e subtraída da base (rebaixo).
+   Os pinos ficam no centro do maior círculo que cabe em cada pé (contato de 1 mm), com diâmetro
+   automático respeitando a parede mínima do perfil; o furo no pé só é aceito se ficar inteiro dentro dele.
+   A malha do boneco sem furos fica em `Part.fit_source` (salva no projeto), então editar a base
+   refaz os furos do zero e desligar os pinos devolve o boneco original.

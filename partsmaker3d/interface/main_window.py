@@ -28,6 +28,7 @@ from .dialogs import (
     AboutDialog, ExportDialog, ImportAssistantDialog, ProfilesDialog, RepairResultDialog, SizeDialog,
 )
 from .connector_panel import ConnectorPanel
+from .base_panel import BasePanel
 from .cut_panel import CutPanel
 from .segment_panel import SegmentPanel
 from .panels import HistoryPanel, PartsPanel, ReportPanel, RightPanel, ToolsPanel
@@ -104,6 +105,15 @@ def _safe_split(mesh, seg):
     try:
         return split_by_labels(mesh, seg)
     except CutError as exc:
+        return exc
+
+
+def _safe_base(spec, figure=None):
+    """Gera a base em segundo plano; devolve BaseError em vez de lançar."""
+    from ..bases.base_builder import BaseError
+    try:
+        return ops.compute_base(spec, figure)
+    except BaseError as exc:
         return exc
 
 
@@ -230,6 +240,9 @@ class MainWindow(QMainWindow):
         self.a_section = A("v_section", "Ver por dentro", "cut", "V",
                            "Vista em corte: corta o desenho ao meio para ver pinos e cavidades (só visual)",
                            self.toggle_section, checkable=True)
+        self.a_base = A("base", "Base / Totem", "base", "B",
+                        "Criar uma base ou um totem com textos em relevo ou gravados "
+                        "(com uma base selecionada: editar)", self.start_base)
         self.a_parts = A("parts", "Separar em partes", "brush", "K",
                          "Identifica cabeça, tronco, braços, pernas e base e pinta cada parte de uma cor; "
                          "você confere, corrige com o pincel e separa", self.start_parts)
@@ -261,7 +274,8 @@ class MainWindow(QMainWindow):
         tb.setMovable(False)
         tb.setToolButtonStyle(Qt.ToolButtonTextUnderIcon)
         for a in (self.a_new, self.a_open, self.a_save, None, self.a_undo, self.a_redo, None,
-                  self.a_import, self.a_export, None, self.a_cut_plane, self.a_parts, self.a_connectors):
+                  self.a_import, self.a_export, None, self.a_cut_plane, self.a_parts, self.a_connectors,
+                  self.a_base):
             tb.addSeparator() if a is None else tb.addAction(a)
         self.addToolBar(Qt.TopToolBarArea, tb)
         vt = QToolBar("Visualização", self)
@@ -286,7 +300,8 @@ class MainWindow(QMainWindow):
         m = mb.addMenu("&Ferramentas")
         for a in (self.a_analyze, self.a_repair, self.a_split, None, self.a_upright, self.a_rot_x,
                   self.a_rot_y, self.a_rot_z, self.a_floor, self.a_size, self.a_restore, None,
-                  self.a_parts, self.a_cut_plane, None, self.a_connectors, self.a_profiles):
+                  self.a_parts, self.a_cut_plane, None, self.a_connectors, self.a_profiles, None,
+                  self.a_base):
             m.addSeparator() if a is None else m.addAction(a)
         m = mb.addMenu("&Visualizar")
         for a in (self.a_front, self.a_side, self.a_top, self.a_iso, self.a_frame, None,
@@ -303,6 +318,7 @@ class MainWindow(QMainWindow):
             ("Posição e tamanho", [self.a_upright, self.a_rot_z, self.a_floor, self.a_size, self.a_restore]),
             ("Separação", [self.a_parts, self.a_cut_plane, self.a_split]),
             ("Encaixes e montagem", [self.a_connectors, self.a_explode, self.a_section]),
+            ("Bases e textos", [self.a_base]),
         ]
         self.tools_panel = ToolsPanel(groups)
         left = QDockWidget("Ferramentas", self)
@@ -402,6 +418,21 @@ class MainWindow(QMainWindow):
         self._seg_target: str | None = None
         self._painter = None
 
+        self.base_panel = BasePanel()
+        self.base_dock = QDockWidget("Base / Totem", self)
+        self.base_dock.setObjectName("dock_base")
+        self.base_dock.setWidget(self.base_panel)
+        self.base_dock.setFeatures(QDockWidget.NoDockWidgetFeatures)
+        self.base_dock.setMinimumWidth(330)
+        self.addDockWidget(Qt.LeftDockWidgetArea, self.base_dock)
+        self.base_dock.hide()
+        self.base_panel.spec_changed.connect(self._on_base_spec)
+        self.base_panel.confirmed.connect(self.confirm_base)
+        self.base_panel.cancelled.connect(self.cancel_base)
+        self._base_mode = False
+        self._base_edit_id: str | None = None
+        self._base_gen = 0
+
         self.parts_panel = PartsPanel()
         self.parts_panel.selection_changed.connect(self._on_list_selection)
         self.parts_panel.visibility_toggled.connect(self._on_visibility)
@@ -466,12 +497,14 @@ class MainWindow(QMainWindow):
         has = bool(self.doc.parts)
         busy = (self._busy or getattr(self, "_cut_target", None) is not None
                 or getattr(self, "_conn_joint", None) is not None
-                or getattr(self, "_seg_target", None) is not None)
+                or getattr(self, "_seg_target", None) is not None
+                or getattr(self, "_base_mode", False))
         for a in self.doc_actions:
             a.setEnabled(has and not busy)
         for a in self.sel_actions:
             a.setEnabled(bool(self.selected) and not busy)
         self.a_restore.setEnabled(bool(self.doc.original_parts) and not busy)
+        self.a_base.setEnabled(not busy)
         h = self.doc.history
         self.a_undo.setEnabled(h.can_undo() and not busy)
         self.a_redo.setEnabled(h.can_redo() and not busy)
@@ -778,13 +811,13 @@ class MainWindow(QMainWindow):
 
     # ============================================================ operações
     def undo(self):
-        if self._cut_target is not None:
+        if self._cut_target is not None or self._base_mode:
             return
         if self.doc.undo():
             self.refresh()
 
     def redo(self):
-        if self._cut_target is not None:
+        if self._cut_target is not None or self._base_mode:
             return
         if self.doc.redo():
             self.refresh()
@@ -1869,6 +1902,117 @@ class MainWindow(QMainWindow):
         self.viewport.set_ghost([])  # transparência + corte confunde; mostra sólido
         self.viewport.set_section(True, joint["plano"]["origem"], sec)
 
+    # ======================================================= base / totem
+    def start_base(self):
+        if (self._busy or self._cut_target is not None or self._base_mode
+                or self._conn_joint is not None or self._seg_target is not None):
+            return
+        from ..bases.base_builder import BaseSpec, TextSpec, spec_for_part
+        part = self.doc.state.part(self.selected[0]) if len(self.selected) == 1 else None
+        self._base_edit_id = None
+        if part is None and len(self.doc.parts) == 1 and not ops.is_base_part(self.doc.parts[0]):
+            part = self.doc.parts[0]
+        if ops.is_base_part(part):
+            spec = ops.base_spec_of(part)
+            self._base_edit_id = part.id
+            title = f"Editar “{part.name}”"
+        elif part is not None:
+            spec = spec_for_part(part.bounds, target_id=part.id)
+            title = f"Base para “{part.name}”"
+        elif self.doc.parts:
+            spec = spec_for_part(self.doc.state.bounds())
+            title = "Base para o modelo"
+        else:
+            spec = BaseSpec(texts=[TextSpec()])
+            title = "Nova base"
+        self._base_mode = True
+        self._base_reframe = True
+        self.tools_dock.hide()
+        self.base_dock.show()
+        self.base_dock.raise_()
+        self.viewport.set_selection([])
+        target = ops.base_target(self.doc, spec)
+        anchor = None
+        if target is not None:
+            src = target.fit_source if target.fit_source is not None else target.mesh
+            lo, hi = src.bounds
+            anchor = ((lo[0] + hi[0]) / 2, (lo[1] + hi[1]) / 2)
+        self.viewport.begin_preview(hide_id=self._base_edit_id,
+                                    ghost_id=target.id if target is not None else None)
+        self._update_actions()
+        self.statusBar().showMessage("Ajuste a base e clique em Criar. Esc cancela.")
+        self.base_panel.start(spec, title, editing=self._base_edit_id is not None, anchor=anchor)
+
+    def _on_base_spec(self, spec):
+        if not self._base_mode:
+            return
+        self._base_gen += 1
+        gen = self._base_gen
+        self.base_panel.set_info("Gerando prévia…", ok=False)
+        run_task(_safe_base, spec, ops.base_target(self.doc, spec), on_done=lambda res: self._base_preview_done(gen, res),
+                 on_error=lambda m, tb: self._base_preview_done(gen, RuntimeError(m)))
+
+    def _base_preview_done(self, gen, res):
+        if self._closed or not self._base_mode or gen != self._base_gen:
+            return
+        if isinstance(res, Exception):
+            self.viewport.show_preview(None)
+            self.base_panel.set_info(f"<span style='color:{theme.ERR}'>{res}</span>", ok=False)
+            return
+        self.viewport.show_preview(res.mesh, reset_camera=self._base_reframe)
+        self._base_reframe = False
+        if res.spec.seat:
+            self.base_panel.set_seat_height(res.spec.center[2])
+        u = self.display_unit
+        vol = f"{res.volume / 1000:.1f}".replace(".", ",")
+        html = f"Tamanho: <b>{format_dims(res.mesh.extents, u)}</b><br>Volume: <b>{vol} cm³</b>"
+        if res.fit_notes:
+            html += "<br>" + "<br>".join(res.fit_notes)
+        if res.warnings:
+            items = "".join(f"<li>{w}</li>" for w in res.warnings)
+            html += f"<ul style='color:{theme.WARN}; margin-left:-20px'>{items}</ul>"
+        else:
+            html += f"<br><span style='color:{theme.OK}'>Pronta para imprimir.</span>"
+        self.base_panel.set_info(html, ok=True)
+
+    def _end_base_mode(self):
+        self._base_mode = False
+        self._base_gen += 1  # descarta prévias pendentes
+        self.viewport.end_preview()
+        self.base_dock.hide()
+        self.tools_dock.show()
+        self.statusBar().clearMessage()
+        self._update_actions()
+
+    def cancel_base(self):
+        if self._base_mode:
+            self._end_base_mode()
+            self.viewport.set_selection(self.selected)
+
+    def confirm_base(self):
+        if not self._base_mode or self._busy:
+            return
+        spec = self.base_panel.spec()
+        self.set_busy("Gerando a base…")
+        run_task(_safe_base, spec, ops.base_target(self.doc, spec), on_done=self._finish_base,
+                 on_error=lambda m, tb: self._error("Falha ao gerar a base", m, tb))
+
+    def _finish_base(self, res):
+        if self._closed:
+            return
+        self.set_busy(None)
+        if isinstance(res, Exception):
+            self._error("Não foi possível criar a base", str(res))
+            return
+        edit_id = self._base_edit_id
+        pid = ops.apply_base(self.doc, res, replace_id=edit_id)
+        self._end_base_mode()
+        self.selected = [pid]
+        self.refresh()
+        name = self.doc.state.part(pid).name
+        self.statusBar().showMessage(f"{'Atualizada' if edit_id else 'Criada'}: {name}. "
+                                     "Selecione-a e clique em Base / Totem para editar.", 10000)
+
     # ============================================================== seleção
     def _on_viewport_click(self, pid):
         mods = QApplication.keyboardModifiers()
@@ -1931,6 +2075,7 @@ class MainWindow(QMainWindow):
         if self.confirm_discard():
             self._closed = True
             self._cut_timer.stop()
+            self._base_gen += 1
             self.conn_panel._timer.stop()
             self.viewport.exit_paint_mode(render=False)
             self._analysis_cache.clear()

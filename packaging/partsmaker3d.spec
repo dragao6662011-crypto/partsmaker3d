@@ -18,6 +18,8 @@ hidden = (
     + collect_submodules("pyvistaqt")
     + collect_submodules("vtkmodules")
     + collect_submodules("trimesh", filter=lambda n: ".viewer" not in n)
+    + collect_submodules("fontTools.ttLib.tables")  # tabelas da fonte são importadas sob demanda
+    + ["fontTools.ttLib", "fontTools.pens.basePen", "fontTools.pens.boundsPen"]
     + ["manifold3d", "onnxruntime", "scipy.sparse.csgraph", "scipy.spatial", "lxml.etree", "networkx", "matplotlib.path"]
 )
 

@@ -6,7 +6,7 @@ para o fatiador, sem precisar dominar Blender ou modelagem.
 
 ![Janela principal](docs/img/janela_principal.png)
 
-**Versão atual: 0.4.0 (Etapa 4 - Separar em partes).** Veja o plano completo em
+**Versão atual: 0.4.1 (Etapa 4 - Separar em partes + bases, totens e textos).** Veja o plano completo em
 [docs/ARQUITETURA.md](docs/ARQUITETURA.md).
 
 ## O que já funciona
@@ -153,6 +153,36 @@ para a cor em volta. Uma mancha pintada em cima da superfície (no meio do rosto
 peça, e o programa avisa antes de separar. O **Corte por plano** continua disponível
 para cortes retos.
 
+### Bases, totens e textos em relevo
+
+![Base com texto e totem](docs/img/base_resultado.png)
+
+* Clique em **Base / Totem** (atalho **B**). Funciona com ou sem modelo aberto.
+* Formas: **retangular** (com cantos arredondados), **redonda**, **oval**, **polígono** (3 a 24 lados)
+  e **totem** (placa em pé).
+* **Inclinação das laterais** (pedestal: o topo fica menor que a sola), **chanfro do topo** com largura e
+  ângulo escolhidos e, no totem, **inclinação para trás** com a sola sempre plana na mesa.
+* **Textos** quantos quiser, cada um com: fonte (as instaladas no computador), altura das letras em mm,
+  **relevo** (saliente) ou **gravado** (negativo) com a profundidade em mm, face (topo, frente, trás,
+  esquerda, direita), posição, rotação, espaço entre letras, alinhamento e várias linhas. Acentos funcionam.
+  Nas formas redondas e ovais o texto vai no topo.
+* Com uma peça selecionada, a base já nasce **do tamanho da pegada do modelo, encostada embaixo dele**.
+* **Posição**: mova a base para os lados e para frente/trás em relação ao boneco, gire-a em volta dele ou
+  clique em **Centralizar**. A altura é automática (boneco apoiado na base) ou manual.
+* **Encaixe do boneco**:
+  * **Rebaixo com o formato dos pés**: a base é cavada com o contorno exato do que encosta nela, com a
+    folga do perfil de material (PLA, PETG...) e a profundidade que você escolher.
+  * **Pino em cada pé**: um pino sai da base no meio de cada pé e o pé recebe o furo com folga. O diâmetro é
+    automático (o maior que deixa parede segura) ou escolhido por você. Pés pequenos demais são avisados.
+  * O boneco translúcido na prévia mostra o rebaixo e os pinos. Editar a base refaz os furos; desligar os
+    pinos devolve o boneco sem furos. Base e furos entram num único passo do Ctrl+Z.
+* **Prévia em verde** no 3D, atualizada a cada ajuste ([captura](docs/img/base_previa.png)). Nada entra no projeto antes de **Criar**.
+* Avisos de impressão em linguagem simples: letras com traço mais fino que 0,8 mm, letras menores que 3 mm,
+  texto passando da borda da face, gravação que atravessaria a peça.
+* A peça sai sempre **fechada** (Manifold3D). Selecione-a e clique de novo em Base / Totem para **editar**
+  (as medidas e os textos ficam salvos no projeto). Mover a base mantém a edição; girar ou escalar a
+  transforma numa malha comum.
+
 ## Baixar e usar no Windows 10/11 (sem instalar Python)
 
 1. Abra a página de [versões para download](https://github.com/dragao6662011-crypto/partsmaker3d/releases/latest)
@@ -198,6 +228,7 @@ Experimente com os exemplos em `assets/samples/`:
 | Desfazer / Refazer | Ctrl+Z / Ctrl+Y |
 | Analisar / Corrigir malha | Ctrl+M / Ctrl+R |
 | Corte por plano / Cortar / Cancelar | C / Enter / Esc |
+| Base / Totem | B |
 | Separar em partes / Criar encaixes | K / J |
 | Explodir / Ver por dentro | X / V |
 | Vistas frente / lateral / topo / iso | 1 / 3 / 7 / 0 |
@@ -218,5 +249,5 @@ python tools/make_test_models.py    # regenera assets/samples
 ## Licenças das dependências
 
 PySide6 (LGPL-3.0), VTK (BSD-3), PyVista e pyvistaqt (MIT), trimesh (MIT),
-NumPy/SciPy/NetworkX/lxml (BSD-3), Manifold3D (Apache-2.0).
+NumPy/SciPy/NetworkX/lxml (BSD-3), Manifold3D (Apache-2.0), fontTools (MIT).
 Todas permitem distribuição comercial. PyMeshLab (GPL-3.0) foi evitado de propósito.

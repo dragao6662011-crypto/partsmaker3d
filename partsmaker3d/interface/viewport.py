@@ -84,6 +84,8 @@ class Viewport(QWidget):
         self._section_cache: dict[str, tuple] = {}
         self._part_meshes: dict[str, object] = {}
         self._visible: dict[str, bool] = {}
+        self._preview_hidden: str | None = None  # peça escondida durante a prévia de base/totem
+        self._preview_ghost: str | None = None  # boneco translúcido durante a prévia de base/totem
 
     # --------------------------------------------------------------- cena
     def _add_lights(self) -> None:
@@ -113,7 +115,7 @@ class Viewport(QWidget):
                 self._actors[p.id] = actor
                 self._meshes[p.id] = id(p.mesh)
             actor = self._actors[p.id]
-            actor.SetVisibility(bool(p.visible) and p.id not in (self._cut_part_id, self._paint_part))
+            actor.SetVisibility(bool(p.visible) and p.id not in (self._cut_part_id, self._paint_part, self._preview_hidden))
             self._colors[p.id] = p.color
             self._part_meshes[p.id] = p.mesh
             self._visible[p.id] = bool(p.visible)
@@ -158,7 +160,7 @@ class Viewport(QWidget):
         else:
             prop.SetColor(*self._colors.get(pid, (0.8, 0.8, 0.8)))
             prop.SetAmbient(0.05)
-        prop.SetOpacity(0.3 if pid in self._ghost else 1.0)
+        prop.SetOpacity(0.3 if pid in self._ghost else 0.45 if pid == self._preview_ghost else 1.0)
 
     def set_selection(self, ids) -> None:
         self._selected = set(ids)
@@ -448,7 +450,8 @@ class Viewport(QWidget):
             self._section.SetOrigin(*o)
             self._section.SetNormal(*n)
         for pid, actor in self._actors.items():
-            visible = self._visible.get(pid, True) and pid not in (self._cut_part_id, self._paint_part)
+            visible = self._visible.get(pid, True) and pid not in (self._cut_part_id, self._paint_part,
+                                                                   self._preview_hidden)
             if self._section is None or not visible:
                 actor.SetVisibility(visible)
                 continue
@@ -884,6 +887,45 @@ class Viewport(QWidget):
         self._paint_part = None
         if render:
             self.plotter.render()
+
+    # ----------------------------------------------------- prévia de peça nova
+    PREVIEW_COLOR = (0.42, 0.85, 0.55)
+
+    def begin_preview(self, hide_id: str | None = None, ghost_id: str | None = None) -> None:
+        """Entra no modo de prévia (base/totem). ``hide_id`` esconde a peça sendo editada;
+        ``ghost_id`` deixa o boneco translúcido para ver o rebaixo e os pinos."""
+        self._preview_hidden = hide_id
+        self._preview_ghost = ghost_id
+        if hide_id in self._actors:
+            self._actors[hide_id].SetVisibility(False)
+        self._apply_color(ghost_id) if ghost_id in self._actors else None
+        self.plotter.render()
+
+    def show_preview(self, mesh, reset_camera: bool = False) -> None:
+        self.plotter.remove_actor("base-preview", render=False)
+        if mesh is not None:
+            self.plotter.add_mesh(to_polydata(mesh), color=self.PREVIEW_COLOR, smooth_shading=False,
+                                  specular=0.3, specular_power=20, name="base-preview", pickable=False,
+                                  render=False, reset_camera=False)
+            if reset_camera:
+                lo, hi = mesh.bounds
+                if self._last_bounds is not None:
+                    lo = np.minimum(lo, self._last_bounds[0])
+                    hi = np.maximum(hi, self._last_bounds[1])
+                self.plotter.reset_camera(bounds=[lo[0], hi[0], lo[1], hi[1], lo[2], hi[2]], render=False)
+        self.plotter.render()
+
+    def end_preview(self) -> None:
+        self.plotter.remove_actor("base-preview", render=False)
+        hidden = self._preview_hidden
+        self._preview_hidden = None
+        ghost = self._preview_ghost
+        self._preview_ghost = None
+        if ghost in self._actors:
+            self._apply_color(ghost)
+        if hidden in self._actors:
+            self._actors[hidden].SetVisibility(self._visible.get(hidden, True))
+        self.plotter.render()
 
     def close(self):
         try:
