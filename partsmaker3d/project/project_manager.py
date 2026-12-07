@@ -116,6 +116,7 @@ def open_project(path: str) -> Document:
                 color=tuple(entry.get("cor", (0.8, 0.8, 0.82))),
                 visible=bool(entry.get("visivel", True)),
                 source=entry.get("origem", "projeto"), id=entry["id"],
+                params=entry.get("parametros"),
             ))
         originals = []
         for entry in manifest.get("original_malhas", []):

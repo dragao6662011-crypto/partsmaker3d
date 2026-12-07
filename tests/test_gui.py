@@ -153,3 +153,48 @@ def test_cut_open_mesh_offers_repair(win, qtbot, tmp_path):
     wait_idle(qtbot, win)
     assert asked and len(win.doc.parts) == 2
     assert all(p.mesh.is_watertight for p in win.doc.parts)
+
+
+def test_base_flow(win, qtbot):
+    from partsmaker3d.bases import fonts
+    if fonts.default_font() is None:
+        pytest.skip("nenhuma fonte instalada")
+    assert win.a_base.isEnabled()  # funciona mesmo sem modelo aberto
+    win.start_base()
+    assert win._base_mode and win.base_dock.isVisible()
+    assert not win.a_export.isEnabled() and not win.a_base.isEnabled()
+    wait_idle(qtbot, win)
+    qtbot.waitUntil(lambda: win.base_panel.ok_btn.isEnabled(), timeout=20000)
+    assert "Tamanho" in win.base_panel.info.text()
+    win.base_panel.add_text()
+    win.base_panel.t_text.setPlainText("OLÁ")
+    win.base_panel.t_mode.setCurrentIndex(win.base_panel.t_mode.findData("gravado"))
+    qtbot.wait(300)
+    wait_idle(qtbot, win)
+    win.confirm_base()
+    wait_idle(qtbot, win)
+    assert not win._base_mode and len(win.doc.parts) == 1
+    part = win.doc.parts[0]
+    assert part.mesh.is_watertight
+    spec = __import__("partsmaker3d.project.operations", fromlist=["x"]).base_spec_of(part)
+    assert [t.mode for t in spec.texts] == ["relevo", "gravado"]
+
+    # editar a base selecionada
+    win.selected = [part.id]
+    win.start_base()
+    assert win.base_panel.ok_btn.text() == "Atualizar"
+    wait_idle(qtbot, win)
+    win.base_panel.shape.setCurrentIndex(win.base_panel.shape.findData("redonda"))
+    qtbot.wait(300)
+    wait_idle(qtbot, win)
+    win.confirm_base()
+    wait_idle(qtbot, win)
+    assert len(win.doc.parts) == 1 and win.doc.parts[0].id == part.id
+    assert win.doc.parts[0].params["spec"]["shape"] == "redonda"
+    win.undo()
+    assert win.doc.parts[0].params["spec"]["shape"] == "retangular"
+
+    # cancelar não muda nada
+    win.start_base()
+    win.cancel_base()
+    assert not win._base_mode and len(win.doc.history.labels()) >= 2

@@ -6,7 +6,7 @@ para o fatiador, sem precisar dominar Blender ou modelagem.
 
 ![Janela principal](docs/img/janela_principal.png)
 
-**Versão atual: 0.2.0 (Etapa 2 - Cortes).** Veja o plano completo em
+**Versão atual: 0.2.5 (Etapa 2.5 - Bases, totens e textos).** Veja o plano completo em
 [docs/ARQUITETURA.md](docs/ARQUITETURA.md).
 
 ## O que já funciona
@@ -50,6 +50,27 @@ para o fatiador, sem precisar dominar Blender ou modelagem.
 * Peças com buracos não podem ser cortadas com segurança: o programa oferece corrigir a malha antes.
 * O corte entra no histórico (Ctrl+Z desfaz) e fica registrado no projeto.
 
+### Bases, totens e textos em relevo (Etapa 2.5)
+
+![Base com texto e totem](docs/img/base_resultado.png)
+
+* Clique em **Base / Totem** (atalho **B**). Funciona com ou sem modelo aberto.
+* Formas: **retangular** (com cantos arredondados), **redonda**, **oval**, **polígono** (3 a 24 lados)
+  e **totem** (placa em pé).
+* **Inclinação das laterais** (pedestal: o topo fica menor que a sola), **chanfro do topo** com largura e
+  ângulo escolhidos e, no totem, **inclinação para trás** com a sola sempre plana na mesa.
+* **Textos** quantos quiser, cada um com: fonte (as instaladas no computador), altura das letras em mm,
+  **relevo** (saliente) ou **gravado** (negativo) com a profundidade em mm, face (topo, frente, trás,
+  esquerda, direita), posição, rotação, espaço entre letras, alinhamento e várias linhas. Acentos funcionam.
+  Nas formas redondas e ovais o texto vai no topo.
+* Com uma peça selecionada, a base já nasce **do tamanho da pegada do modelo, encostada embaixo dele**.
+* **Prévia em verde** no 3D, atualizada a cada ajuste ([captura](docs/img/base_previa.png)). Nada entra no projeto antes de **Criar**.
+* Avisos de impressão em linguagem simples: letras com traço mais fino que 0,8 mm, letras menores que 3 mm,
+  texto passando da borda da face, gravação que atravessaria a peça.
+* A peça sai sempre **fechada** (Manifold3D). Selecione-a e clique de novo em Base / Totem para **editar**
+  (as medidas e os textos ficam salvos no projeto). Mover a base mantém a edição; girar ou escalar a
+  transforma numa malha comum.
+
 Corte por seleção, encaixes e Modo Funko aparecem na barra lateral desativados, com a etapa em que
 serão entregues.
 
@@ -85,6 +106,7 @@ Experimente com os exemplos em `assets/samples/`:
 | Desfazer / Refazer | Ctrl+Z / Ctrl+Y |
 | Analisar / Corrigir malha | Ctrl+M / Ctrl+R |
 | Corte por plano / Cortar / Cancelar | C / Enter / Esc |
+| Base / Totem | B |
 | Vistas frente / lateral / topo / iso | 1 / 3 / 7 / 0 |
 | Enquadrar / Arestas / Mesa / Medidas | F / W / G / R |
 | Renomear / Ocultar / Mostrar todas / Excluir | F2 / H / Alt+H / Del |
@@ -103,5 +125,5 @@ python tools/make_test_models.py    # regenera assets/samples
 ## Licenças das dependências
 
 PySide6 (LGPL-3.0), VTK (BSD-3), PyVista e pyvistaqt (MIT), trimesh (MIT),
-NumPy/SciPy/NetworkX/lxml (BSD-3), Manifold3D (Apache-2.0).
+NumPy/SciPy/NetworkX/lxml (BSD-3), Manifold3D (Apache-2.0), fontTools (MIT).
 Todas permitem distribuição comercial. PyMeshLab (GPL-3.0) foi evitado de propósito.

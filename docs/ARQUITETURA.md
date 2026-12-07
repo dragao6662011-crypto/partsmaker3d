@@ -107,6 +107,9 @@ partsmaker3d/                 (raiz do repositório)
 │   ├── cutting/
 │   │   ├── component_detection.py  componentes desconectados
 │   │   └── plane_cut.py      corte por plano (Manifold3D), validação, seção do corte
+│   ├── bases/
+│   │   ├── fonts.py          fontes do sistema, contorno das letras (fontTools)
+│   │   └── base_builder.py   bases/totens (Manifold3D), textos em relevo/gravados, avisos
 │   ├── project/
 │   │   ├── document.py       documento aberto
 │   │   ├── history_manager.py desfazer/refazer
@@ -117,6 +120,7 @@ partsmaker3d/                 (raiz do repositório)
 │       ├── viewport.py       visualizador 3D
 │       ├── panels.py         ferramentas, peças, malha, histórico
 │       ├── cut_panel.py      controles do corte por plano
+│       ├── base_panel.py     controles de bases, totens e textos
 │       ├── dialogs.py        assistente de importação, correção, tamanho, exportação
 │       ├── workers.py        tarefas em segundo plano
 │       └── theme.py          tema escuro e ícones
@@ -152,6 +156,7 @@ Projeto_Funko/
 |---|---|---|
 | **1. Fundação** (feita) | Interface, visualizador, importação STL/OBJ/GLB/glTF/PLY/3MF, dimensões e escala, análise e correção na importação, salvar/abrir projeto, exportação com checagem final, componentes desconectados, desfazer/refazer | Importar um personagem real e visualizá-lo corretamente |
 | **2. Cortes** (feita) | Plano de corte interativo (mover, girar, inclinar, inverter, prévia), corte nos 3 eixos e inclinado com Manifold3D, tampas fechadas, validação das duas peças | Cortar a cabeça e obter duas malhas independentes e válidas |
+| **2.5 Bases e textos** (feita) | Bases (retangular, redonda, oval, polígono) e totens com inclinação, chanfro e inclinação para trás; textos em relevo e gravados em qualquer face plana; prévia, avisos de impressão, edição posterior | Imprimir uma base com o nome do personagem |
 | **3. Encaixes** | Pino cilíndrico/retangular/cônico, cavidade subtraída de verdade, perfis de tolerância (PLA/PETG calibráveis), posicionamento manual e automático. Base para o módulo de encaixes adaptativos (análise da superfície de contato, seleção automática do tipo) | Imprimir cabeça e corpo e montar |
 | **4. Modo Funko** | Corte por seleção de regiões (pincel, expandir, reduzir, inverter), sugestão de cortes (pescoço, ombros, quadril) por regras geométricas (seções mais finas), planos coloridos que o usuário arrasta/gira/apaga, aprovação antes de cortar | Preparar um Funko completo |
 | **5. Automação** | Reconhecimento assistido, sugestões inteligentes; IA opcional e sempre com aprovação | - |
@@ -171,3 +176,19 @@ Projeto_Funko/
 5. Malha aberta não é cortada: o usuário é convidado a corrigir antes (corrigir e cortar em um clique).
 6. Se o plano passa por mais de uma região (por exemplo, pescoço e braços), a parte fica com
    pedaços soltos e o programa avisa; "Separar componentes" transforma cada pedaço em peça.
+
+## 9. Etapa 2.5: bases, totens e textos
+
+1. `BaseSpec` descreve a forma (contorno, medidas, inclinação, chanfro, inclinação do totem) e uma
+   lista de `TextSpec`. Tudo em mm.
+2. O sólido é o fecho convexo de três contornos empilhados (sola, início do chanfro, topo), cada um
+   obtido com `offset` do contorno da sola. Como todas as formas são convexas, isso dá faces retas e
+   exatas sem booleanas. O totem é inclinado com um cisalhamento (a sola continua em z = 0).
+3. As letras são lidas do arquivo da fonte com o fontTools (curvas divididas em segmentos, glifos
+   compostos decompostos, regra de preenchimento não-zero) e viram um `CrossSection`.
+4. Para cada texto é escolhida a face plana do sólido mais alinhada com a direção pedida; o texto é
+   extrudado ao longo da normal dessa face e somado (relevo, entrando 0,3 mm na base) ou subtraído
+   (gravado). Funciona também nas faces inclinadas.
+5. Avisos: abertura morfológica de 0,4 mm detecta traços finos; o contorno da face detecta texto
+   fora da borda; a espessura ao longo da normal impede gravação que atravesse a peça.
+6. A peça guarda seus parâmetros (`Part.params`), salvos no `.pm3d`, para ser editada depois.

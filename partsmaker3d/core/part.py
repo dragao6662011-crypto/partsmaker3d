@@ -48,6 +48,8 @@ class Part:
     visible: bool = True
     source: str = "importação"
     id: str = field(default_factory=new_id)
+    # parâmetros de peças geradas pelo programa (ex.: base/totem), para poder editá-las depois
+    params: dict | None = field(default=None, compare=False)
 
     def with_(self, **changes) -> "Part":
         return replace(self, **changes)

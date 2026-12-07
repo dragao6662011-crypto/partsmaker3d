@@ -132,9 +132,24 @@ def split_part_components(doc: Document, part_id: str) -> int:
     return len(pieces)
 
 
+def _transformed(part: Part, fn) -> Part:
+    mesh = fn(part.mesh)
+    params = part.params
+    if params and params.get("tipo") == "base":
+        # base/totem continua editável se só foi movida; girada ou escalada vira malha comum
+        delta = np.asarray(mesh.vertices) - np.asarray(part.mesh.vertices)
+        if len(delta) and np.allclose(delta, delta[0], atol=1e-6):
+            spec = dict(params["spec"])
+            spec["center"] = [float(c + d) for c, d in zip(spec.get("center", (0, 0, 0)), delta[0])]
+            params = {**params, "spec": spec}
+        else:
+            params = None
+    return part.with_(mesh=mesh, params=params)
+
+
 def _transform_parts(doc: Document, part_ids, label: str, fn, details=None) -> None:
     ids = set(part_ids)
-    parts = [p.with_(mesh=fn(p.mesh)) if p.id in ids else p for p in doc.parts]
+    parts = [_transformed(p, fn) if p.id in ids else p for p in doc.parts]
     doc.apply(label, doc.state.with_parts(parts), details)
 
 
@@ -258,3 +273,40 @@ def apply_cut(doc: Document, part_id: str, result) -> tuple[str, str]:
     state = doc.state.with_parts(parts).with_cuts(list(doc.state.cuts) + [record])
     doc.apply(f"Cortar {part.name}", state, {"corte": record})
     return a.id, b.id
+
+
+# ------------------------------------------------------------ bases e totens
+BASE_SOURCE = "base/totem"
+
+
+def compute_base(spec):
+    """Gera a base (pesado: rodar em segundo plano). Lança BaseError."""
+    from ..bases.base_builder import build_base
+
+    return build_base(spec)
+
+
+def is_base_part(part: Part | None) -> bool:
+    return bool(part is not None and part.params and part.params.get("tipo") == "base")
+
+
+def base_spec_of(part: Part):
+    from ..bases.base_builder import BaseSpec
+
+    return BaseSpec.from_dict(part.params["spec"])
+
+
+def apply_base(doc: Document, result, name: str | None = None, replace_id: str | None = None) -> str:
+    """Adiciona a base como peça nova ou substitui uma base existente (edição). Retorna o id."""
+    params = {"tipo": "base", "spec": result.spec.to_dict()}
+    record = {"forma": result.spec.shape, "textos": [t.text for t in result.spec.texts],
+              "volume_mm3": round(result.volume, 3)}
+    old = doc.state.part(replace_id) if replace_id else None
+    if old is not None:
+        part = old.with_(mesh=result.mesh, params=params, name=name or old.name)
+        doc.apply(f"Editar {part.name}", doc.state.replace_part(old.id, part), {"base": record})
+        return part.id
+    part = Part(name=name or result.spec.default_name(), mesh=result.mesh, color=doc.next_color(),
+                source=BASE_SOURCE, params=params)
+    doc.apply(f"Criar {part.name}", doc.state.with_parts(list(doc.parts) + [part]), {"base": record})
+    return part.id

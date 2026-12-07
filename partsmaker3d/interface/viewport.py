@@ -62,6 +62,7 @@ class Viewport(QWidget):
         self._cut_colors = ((0.8, 0.8, 0.8), (0.4, 0.6, 0.9))
         self._plane_widget = None
         self._setting_widget = False
+        self._preview_hidden: str | None = None
 
     # --------------------------------------------------------------- cena
     def _add_lights(self) -> None:
@@ -91,7 +92,7 @@ class Viewport(QWidget):
                 self._actors[p.id] = actor
                 self._meshes[p.id] = id(p.mesh)
             actor = self._actors[p.id]
-            actor.SetVisibility(bool(p.visible) and p.id != self._cut_part_id)
+            actor.SetVisibility(bool(p.visible) and p.id not in (self._cut_part_id, self._preview_hidden))
             self._colors[p.id] = p.color
             self._apply_color(p.id)
         bounds = self._scene_bounds(parts)
@@ -351,6 +352,38 @@ class Viewport(QWidget):
         self._cut_points = None
         if render:
             self.plotter.render()
+
+    # ----------------------------------------------------- prévia de peça nova
+    PREVIEW_COLOR = (0.42, 0.85, 0.55)
+
+    def begin_preview(self, hide_id: str | None = None) -> None:
+        """Entra no modo de prévia (base/totem). ``hide_id`` esconde a peça sendo editada."""
+        self._preview_hidden = hide_id
+        if hide_id in self._actors:
+            self._actors[hide_id].SetVisibility(False)
+        self.plotter.render()
+
+    def show_preview(self, mesh, reset_camera: bool = False) -> None:
+        self.plotter.remove_actor("base-preview", render=False)
+        if mesh is not None:
+            self.plotter.add_mesh(to_polydata(mesh), color=self.PREVIEW_COLOR, smooth_shading=False,
+                                  specular=0.3, specular_power=20, name="base-preview", pickable=False,
+                                  render=False, reset_camera=False)
+            if reset_camera:
+                lo, hi = mesh.bounds
+                if self._last_bounds is not None:
+                    lo = np.minimum(lo, self._last_bounds[0])
+                    hi = np.maximum(hi, self._last_bounds[1])
+                self.plotter.reset_camera(bounds=[lo[0], hi[0], lo[1], hi[1], lo[2], hi[2]], render=False)
+        self.plotter.render()
+
+    def end_preview(self) -> None:
+        self.plotter.remove_actor("base-preview", render=False)
+        hidden = self._preview_hidden
+        if hidden in self._actors:
+            self._actors[hidden].SetVisibility(True)
+        self._preview_hidden = None
+        self.plotter.render()
 
     def close(self):
         try:
