@@ -76,6 +76,20 @@ Experimente com os exemplos em `assets/samples/`:
 * `boneco_com_defeitos.stl`: mesmo boneco com buracos, faces invertidas e duplicadas;
 * `pecas_separadas.obj`: boneco com espada e base desconectadas.
 
+## Teste: gerar modelo 3D a partir de uma foto (protótipo)
+
+Usa a IA **TripoSG** (licença MIT) pelo servidor público e gratuito do Hugging Face.
+Ainda não faz parte do programa: é um teste para avaliar a qualidade.
+
+1. Arraste uma foto (JPG/PNG, boneco de frente, fundo simples) em cima de `gerar_3d_da_foto.bat`.
+2. Espere de 1 a 3 minutos. Saem, na pasta da foto, `<nome>_sem_fundo.png`, `<nome>_ia.glb`
+   e `<nome>.stl` (em pé, 100 mm de altura), que pode ser aberto no PartsMaker 3D.
+3. Opções pela linha de comando: `python tools/foto_para_3d.py foto.jpg --altura 120 --seed 3`.
+
+A foto é enviada ao Hugging Face. O servidor grátis tem fila e cota diária de GPU; com um token
+grátis (huggingface.co/settings/tokens, tipo "Read") passado em `--token` ou na variável `HF_TOKEN`
+a cota aumenta.
+
 ## Atalhos
 
 | Ação | Atalho |
