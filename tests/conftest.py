@@ -9,6 +9,9 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 sys.path.insert(0, os.path.join(ROOT, "tools"))
 os.environ.setdefault("QT_API", "pyside6")
+# perfis de tolerância do usuário vão para uma pasta temporária durante os testes
+import tempfile  # noqa: E402
+os.environ["PARTSMAKER3D_CONFIG"] = tempfile.mkdtemp(prefix="pm3d_cfg_")
 
 
 @pytest.fixture(scope="session")

@@ -1,0 +1,20 @@
+PartsMaker 3D - versão para Windows
+
+Como abrir:
+  Dê dois cliques em PartsMaker3D.exe (nesta pasta). Não precisa instalar Python.
+  Na primeira vez o Windows pode mostrar "O Windows protegeu o computador":
+  clique em "Mais informações" e depois em "Executar assim mesmo".
+
+Importante:
+  Não tire o PartsMaker3D.exe de dentro desta pasta; ele precisa da pasta _internal ao lado.
+  Para ter um atalho, clique com o botão direito no .exe > Enviar para > Área de trabalho.
+
+Se algo der errado:
+  Os registros ficam em %APPDATA%\PartsMaker3D\logs (cole esse caminho no Explorador).
+  Para conferir a instalação, rode no Prompt de Comando:  PartsMaker3D.exe --autoteste
+  O resultado fica em autoteste.txt nessa mesma pasta de logs.
+
+Os modelos de exemplo ficam em _internal\assets\samples.
+
+A ferramenta "Clique IA" usa o MobileSAM (licença Apache 2.0, de Chaoning Zhang e outros),
+que roda no seu computador, sem internet. Licença em _internal\assets\models.

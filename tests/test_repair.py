@@ -57,3 +57,17 @@ def test_fragment_removal_is_opt_in(sphere):
     assert repair_mesh(m).after.components == 2
     rr = repair_mesh(m, RepairOptions(remove_small_fragments=True))
     assert rr.after.components == 1
+
+
+def test_fins_and_nonmanifold_are_fixed():
+    """Faces soltas presas numa aresta (4 bordas + 2 não-manifold, como no barba.stl)."""
+    s = trimesh.creation.icosphere(4, radius=10)
+    V, F = list(s.vertices), list(s.faces)
+    for k in (0, 500):
+        a, b = s.faces[k][:2]
+        V.append((s.vertices[a] + s.vertices[b]) / 2 + s.face_normals[k] * 2)
+        F.append([a, b, len(V) - 1])
+    m = trimesh.Trimesh(np.array(V), np.array(F), process=False)
+    rr = repair_mesh(m)
+    assert rr.before.boundary_edges == 4 and rr.before.nonmanifold_edges == 2
+    assert rr.after.printable and rr.changed

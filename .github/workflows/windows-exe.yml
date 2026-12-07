@@ -1,0 +1,95 @@
+# Gera o PartsMaker 3D para Windows (não precisa de Python) e publica o .zip para download.
+name: Executável Windows
+
+on:
+  push:
+    branches: ["main", "claude/**"]
+    paths-ignore: ["docs/**", "**.md"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: windows-exe-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+
+      - name: Instalar dependências
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt pyinstaller pytest pytest-qt
+
+      # IA que reconhece as partes: MobileSAM (Apache 2.0), convertido para ONNX uma vez e guardado em cache
+      - name: Modelo da IA (cache)
+        id: sam-cache
+        uses: actions/cache@v4
+        with:
+          path: assets/models
+          key: mobile-sam-f706ad9-onnx-v2
+
+      - name: Converter o modelo da IA
+        if: steps.sam-cache.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          git clone https://github.com/ChaoningZhang/MobileSAM $env:RUNNER_TEMP\MobileSAM
+          git -C $env:RUNNER_TEMP\MobileSAM checkout f706ad9c4eb7f219c00d9050e46328518ffb65d2
+          python -m venv $env:RUNNER_TEMP\samenv
+          & $env:RUNNER_TEMP\samenv\Scripts\python -m pip install --quiet torch --index-url https://download.pytorch.org/whl/cpu
+          & $env:RUNNER_TEMP\samenv\Scripts\python -m pip install --quiet timm onnx onnxruntime
+          & $env:RUNNER_TEMP\samenv\Scripts\python tools\export_sam_onnx.py --repo $env:RUNNER_TEMP\MobileSAM --out assets\models --no-quantize
+          Copy-Item $env:RUNNER_TEMP\MobileSAM\LICENSE assets\models\LICENSE-MobileSAM.txt
+
+      - name: Testes (sem a janela)
+        run: python -m pytest -q --ignore=tests/test_gui.py
+
+      - name: Gerar o executável
+        run: pyinstaller --noconfirm packaging/partsmaker3d.spec
+
+      - name: Autoteste do executável
+        shell: pwsh
+        run: |
+          $p = Start-Process -FilePath dist\PartsMaker3D\PartsMaker3D.exe -ArgumentList "--autoteste","--sem-janela" -Wait -PassThru
+          Get-Content "$env:APPDATA\PartsMaker3D\logs\autoteste.txt"
+          if ($p.ExitCode -ne 0) { exit 1 }
+
+      - name: Compactar
+        shell: pwsh
+        run: |
+          Copy-Item packaging\LEIA-ME.txt dist\PartsMaker3D\
+          Compress-Archive -Path dist\PartsMaker3D -DestinationPath PartsMaker3D-Windows.zip -CompressionLevel Optimal
+          "{0:N0} MB" -f ((Get-Item PartsMaker3D-Windows.zip).Length / 1MB)
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PartsMaker3D-Windows
+          path: PartsMaker3D-Windows.zip
+          retention-days: 14
+
+      - name: Publicar para download
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v0.4.1-build${{ github.run_number }}
+          name: PartsMaker 3D 0.4.1 (build ${{ github.run_number }})
+          target_commitish: ${{ github.sha }}
+          make_latest: true
+          files: PartsMaker3D-Windows.zip
+          body: |
+            Versão para Windows que não precisa de Python.
+
+            1. Baixe **PartsMaker3D-Windows.zip** abaixo.
+            2. Clique com o botão direito no arquivo e escolha **Extrair tudo**.
+            3. Abra a pasta **PartsMaker3D** e dê dois cliques em **PartsMaker3D.exe**.
+
+            Gerado a partir do commit ${{ github.sha }}.

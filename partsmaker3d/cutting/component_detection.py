@@ -21,12 +21,17 @@ def split_components(mesh: trimesh.Trimesh) -> list[trimesh.Trimesh]:
     count = int(labels.max()) + 1
     if count == 1:
         return [mesh]
+    # cada componente custa só o próprio tamanho (malhas de IA podem ter centenas de migalhas)
+    order = np.argsort(labels, kind="stable")
+    starts = np.r_[0, np.nonzero(np.diff(labels[order]))[0] + 1, len(order)]
+    V = np.asarray(mesh.vertices)
+    F = np.asarray(mesh.faces)
     pieces = []
-    for k in range(count):
-        faces = mesh.faces[labels == k]
-        sub = trimesh.Trimesh(vertices=mesh.vertices.copy(), faces=faces, process=False, validate=False)
-        sub.remove_unreferenced_vertices()
-        pieces.append(sub)
+    for i in range(len(starts) - 1):
+        faces = F[order[starts[i]:starts[i + 1]]]
+        used, inv = np.unique(faces, return_inverse=True)
+        pieces.append(trimesh.Trimesh(vertices=V[used].copy(), faces=inv.reshape(-1, 3),
+                                      process=False, validate=False))
     pieces.sort(key=lambda m: len(m.faces), reverse=True)
     return pieces
 

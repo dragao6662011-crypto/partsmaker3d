@@ -7,3 +7,4 @@ build/
 dist/
 *.egg-info/
 *.pm3d.tmp
+assets/models/*.onnx

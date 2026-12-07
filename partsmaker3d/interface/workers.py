@@ -26,7 +26,10 @@ class Task(QRunnable):
             result = self.fn(*self.args, **self.kwargs)
         except Exception as exc:  # noqa: BLE001
             log.exception("Falha em operação de segundo plano")
-            self.signals.failed.emit(str(exc), traceback.format_exc())
+            msg = str(exc) or type(exc).__name__
+            if isinstance(exc, MemoryError):
+                msg = "Faltou memória para esta operação. Feche outros programas ou use um modelo mais leve."
+            self.signals.failed.emit(msg, traceback.format_exc())
             return
         self.signals.finished.emit(result)
 
