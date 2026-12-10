@@ -194,3 +194,33 @@ def test_operations_carry_colors():
     ops.scale_uniform(doc, [doc.parts[0].id], 2.0)
     p = doc.parts[0]
     assert np.array_equal(p.colors.face_colors(p.mesh), rgb)
+
+
+def test_jagged_color_border_is_cut_straight():
+    """Borda de cor serrilhada (textura) mas quase reta: o corte sai plano e liso."""
+    from partsmaker3d.segmentation.label_cut import split_by_labels
+    mesh, _ = _doll()
+    v, f = trimesh.remesh.subdivide_to_size(mesh.vertices, mesh.faces, max_edge=1.0, max_iter=12)
+    mesh = trimesh.Trimesh(v, f, process=False)
+    mesh.merge_vertices()
+    c = mesh.triangles_center
+    ang = np.arctan2(c[:, 1], c[:, 0])
+    top = 40 + 1.2 * np.sign(np.sin(10 * ang))  # dentes de 2,4 mm no tronco
+    bottom = 12 + 1.2 * np.sign(np.sin(10 * ang))  # e nas pernas
+    rgb = np.where(((c[:, 2] > top) | (c[:, 2] < bottom))[:, None], SKIN, BLUE).astype(np.uint8)
+    probe = ColorProbe(mesh.triangles.astype(np.float32), rgb)
+    pm = paint_mesh(mesh)
+    seg = propose_by_color(pm, probe)
+    assert len(seg.parts) == 3 and len(seg.hints) == 2
+    for h in seg.hints:
+        assert abs(abs(h.normal[2]) - 1) < 0.02  # planos horizontais
+    res = split_by_labels(pm, seg)
+    assert res.valid and len(res.pieces) == 3 and len(res.joints) == 2
+    assert not any("não é plana" in n for n in res.notes)
+    # o tronco termina num plano: nenhum dente sobrando acima do corte
+    body = next(m for n, m, _ in res.pieces if n == "Azul")
+    top_z = body.vertices[:, 2].max()
+    assert 38.5 < top_z < 41.5
+    # e a tampa de cima é um disco plano inteiro (π·9² ≈ 254 mm²), sem degraus
+    cap = (body.face_normals[:, 2] > 0.99) & (body.triangles_center[:, 2] > 38)
+    assert abs(body.area_faces[cap].sum() - np.pi * 81) < 0.05 * np.pi * 81

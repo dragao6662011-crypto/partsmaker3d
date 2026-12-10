@@ -21,6 +21,10 @@ ROOT = os.path.join(os.path.dirname(__file__), "..")
 def main(out=None):
     out = out or os.path.join(ROOT, "assets", "samples", "boneco_colorido.glb")
     m = load_model(os.path.join(ROOT, "assets", "samples", "boneco_teste.glb")).meshes[0].mesh
+    # malha densa como as de IA (triângulos pequenos: a borda da cor acompanha a forma)
+    v, f = trimesh.remesh.subdivide_to_size(m.vertices, m.faces, max_edge=0.03, max_iter=10)
+    m = trimesh.Trimesh(v, f, process=False)
+    m.merge_vertices()
     c = m.triangles_center  # Y para cima (glTF)
     reg = np.full(len(c), 1)  # roupa
     reg[c[:, 1] > 1.1] = 0  # cabeça: pele

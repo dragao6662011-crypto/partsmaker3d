@@ -178,6 +178,9 @@ Ao abrir **Separar em partes** (K) numa peça colorida, a pintura inicial segue 
 
 Depois é o mesmo fluxo: confira, corrija com as ferramentas de pintura e **Separar peças** (Enter).
 O corte segue a fronteira entre as cores, com tampas fechadas, e a tela de encaixes abre em seguida.
+Quando a fronteira entre duas cores é quase reta (pescoço, cintura, punho) mas serrilhada pela textura,
+o programa alinha a pintura a um plano: o corte sai **reto e liso**, bom para o encaixe. Fronteiras de
+verdade tortas (cabelo sobre os ombros) seguem a pintura.
 As cores ficam guardadas no projeto `.pm3d` e acompanham girar, escalar, corrigir e cortar.
 
 ![Peças separadas pelas cores](docs/img/cores_separado.png)

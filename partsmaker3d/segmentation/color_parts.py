@@ -202,7 +202,7 @@ def face_color_groups(mesh: trimesh.Trimesh, face_rgb: np.ndarray, max_diff: flo
 
 
 def propose_by_color(mesh: trimesh.Trimesh, probe: ColorProbe, max_diff: float = DEFAULT_COLOR_DIFF,
-                     min_percent: float = DEFAULT_MIN_PERCENT, csr=None) -> Segmentation:
+                     min_percent: float = DEFAULT_MIN_PERCENT, csr=None, straighten: bool = True) -> Segmentation:
     """Pintura inicial com uma parte por bloco de cor conectado."""
     if csr is None:
         csr = face_adjacency_lists(mesh)
@@ -255,6 +255,7 @@ def propose_by_color(mesh: trimesh.Trimesh, probe: ColorProbe, max_diff: float =
         parts.append(PartLabel(name, col))
         remap[c] = new
     seg = Segmentation(remap[comp].astype(np.int32), parts)
+    straight = straighten_boundaries(mesh, seg, csr) if straighten else 0
     n_colors = len(np.unique(group_of))
     seg.notes.append(f"Separado pelas cores do arquivo: {n_colors} cor(es), {len(parts)} parte(s). "
                      "Cada bloco de cor é uma parte; blocos da mesma cor separados por outra cor "
@@ -263,6 +264,78 @@ def propose_by_color(mesh: trimesh.Trimesh, probe: ColorProbe, max_diff: float =
         pct = f"{min_percent:g}".replace(".", ",")
         seg.notes.append(f"Manchas pequenas (menos de {pct}% da área, como botões, olhos e detalhes "
                          "da textura) foram juntadas à cor em volta. Use o pincel se alguma deve ser uma peça.")
+    if straight:
+        seg.notes.append(f"{straight} fronteira(s) quase retas entre cores foram alinhadas a um plano: "
+                         "ali o corte sai reto e liso, bom para encaixe.")
     if len(parts) == 1:
         seg.notes.append("O arquivo tem uma cor só nesta peça: nada a separar pelas cores.")
     return seg
+
+
+def straighten_boundaries(mesh: trimesh.Trimesh, seg: Segmentation, csr=None, max_dev: float = 0.15) -> int:
+    """Alinha a um plano as fronteiras entre cores que são QUASE retas (cintura, punho, pescoço).
+
+    A borda de uma textura ou de uma pintura no fatiador é serrilhada; cortar seguindo ela
+    deixa degraus. Quando a fronteira inteira fica perto de um plano (metade dela a até
+    15% do tamanho da seção), as faces das duas cores junto dela passam para o lado certo do plano e
+    o plano vira uma sugestão de corte: o corte sai reto e liso. Fronteiras de verdade tortas
+    (cabelo sobre os ombros) não mudam. Devolve quantas fronteiras foram alinhadas.
+    """
+    from .label_cut import _orient, boundaries, fit_plane
+    from .slab import Slab
+    if csr is None:
+        csr = face_adjacency_lists(mesh)
+    labels = seg.labels
+    cen = mesh.triangles_center
+    area = mesh.area_faces
+    counts_area = np.bincount(np.maximum(labels, 0), weights=area, minlength=len(seg.parts))
+    indptr, indices = csr.indptr, csr.indices
+    done = 0
+    for bd in boundaries(mesh, labels):
+        pts = mesh.vertices[bd.vertices]
+        if len(pts) < 8:
+            continue
+        origin, normal, _ = fit_plane(pts)
+        radius = float(np.linalg.norm(pts - origin, axis=1).max())
+        if radius <= 1e-6:
+            continue
+        # plano robusto: os dentes do serrilhado não puxam o plano
+        for _ in range(3):
+            dev = np.abs((pts - origin) @ normal)
+            core = pts[dev <= np.percentile(dev, 70)]
+            if len(core) < 6:
+                break
+            origin, normal, _ = fit_plane(core)
+        dev = np.abs((pts - origin) @ normal)
+        if float(np.percentile(dev, 50)) > max_dev * radius or float(np.percentile(dev, 95)) > 0.6 * radius:
+            continue
+        normal = _orient(mesh, labels, bd, origin, normal)
+        h = (cen - origin) @ normal
+        band = max(float(np.percentile(dev, 98)) * 1.3, 0.05 * radius)
+        allowed = (((labels == bd.a) | (labels == bd.b)) & (np.abs(h) <= band)
+                   & (np.linalg.norm(cen - origin, axis=1) <= 1.5 * radius))
+        # só a faixa ligada à fronteira (cabelo que passa perto, mas não encosta, fica como está)
+        bverts = np.zeros(len(mesh.vertices), bool)
+        bverts[bd.vertices] = True
+        seeds = np.nonzero(allowed & bverts[mesh.faces].any(axis=1))[0]
+        if len(seeds) == 0:
+            continue
+        seen = np.zeros(len(labels), bool)
+        seen[seeds] = True
+        stack = list(seeds)
+        while stack:
+            f = stack.pop()
+            for g in indices[indptr[f]:indptr[f + 1]]:
+                if allowed[g] and not seen[g]:
+                    seen[g] = True
+                    stack.append(g)
+        want = np.where(h[seen] >= 0, bd.a, bd.b)
+        idx = np.nonzero(seen)[0]
+        change = idx[labels[idx] != want]
+        moved = float(area[change].sum())
+        if moved > 0.25 * min(counts_area[bd.a], counts_area[bd.b]):
+            continue  # mudaria demais a pintura: deixa como está
+        labels[change] = want[labels[idx] != want]
+        seg.hints.append(Slab(origin, normal, None, int(bd.a), int(bd.b)))
+        done += 1
+    return done
