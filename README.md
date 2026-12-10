@@ -6,7 +6,7 @@ para o fatiador, sem precisar dominar Blender ou modelagem.
 
 ![Janela principal](docs/img/janela_principal.png)
 
-**Versão atual: 0.4.1 (Etapa 4 - Separar em partes + bases, totens e textos).** Veja o plano completo em
+**Versão atual: 0.4.2 (Etapa 4 - Separar em partes + separar pelas cores do arquivo + bases, totens e textos).** Veja o plano completo em
 [docs/ARQUITETURA.md](docs/ARQUITETURA.md).
 
 ## O que já funciona
@@ -153,6 +153,35 @@ para a cor em volta. Uma mancha pintada em cima da superfície (no meio do rosto
 peça, e o programa avisa antes de separar. O **Corte por plano** continua disponível
 para cortes retos.
 
+### Separar pelas cores do arquivo
+
+![Pintura pelas cores do arquivo](docs/img/cores_pintura.png)
+
+Se o modelo veio **colorido**, as cores dele marcam onde cortar. Funciona com:
+
+* **GLB/glTF e OBJ com textura** (como os personagens do Hunyuan3D);
+* **PLY, GLB e OBJ com cor por vértice ou por face**;
+* **3MF** com materiais/cores do padrão e **3MF pintado em multicor no Bambu Studio, OrcaSlicer ou
+  PrusaSlicer** (cada filamento é uma cor, com a cor configurada no projeto).
+
+Ao abrir **Separar em partes** (K) numa peça colorida, a pintura inicial segue as cores do arquivo:
+
+* **Cada bloco de cor vira uma parte.** Blocos da mesma cor que não se tocam são peças diferentes: se a
+  pele do rosto e a pele das mãos estão separadas pela roupa, saem **Pele 1** (cabeça) e **Pele 2/3**
+  (mãos), e não uma peça só. Os nomes vêm da cor (Pele, Azul, Amarelo…) e dá para renomear.
+* **Sombras e ruído da textura** não viram cores novas: cores parecidas são juntadas
+  ("Juntar cores parecidas", padrão 22; aumente se uma cor se dividiu em várias, diminua se duas cores se juntaram).
+* **Manchas pequenas** (botões, olhos, sardas, até 0,5% da superfície) ficam com a cor em volta
+  ("Ignorar manchas até"; use 0% para que cada detalhe vire peça).
+* Em **Sugerir** dá para trocar para "Pela forma do personagem" (identificação normal) e voltar.
+  **Aplicar** pinta de novo com as opções escolhidas.
+
+Depois é o mesmo fluxo: confira, corrija com as ferramentas de pintura e **Separar peças** (Enter).
+O corte segue a fronteira entre as cores, com tampas fechadas, e a tela de encaixes abre em seguida.
+As cores ficam guardadas no projeto `.pm3d` e acompanham girar, escalar, corrigir e cortar.
+
+![Peças separadas pelas cores](docs/img/cores_separado.png)
+
 ### Bases, totens e textos em relevo
 
 ![Base com texto e totem](docs/img/base_resultado.png)
@@ -217,7 +246,8 @@ Experimente com os exemplos em `assets/samples/`:
 * `boneco_teste.glb`: personagem como sai de uma IA (sem unidade, Y para cima);
 * `boneco_com_defeitos.stl`: mesmo boneco com buracos, faces invertidas e duplicadas;
 * `pecas_separadas.obj`: boneco com espada e base desconectadas;
-* `funko_cabelo_base.stl`: estilo Funko com cabelo até os ombros, vaso na mão e base colada nos pés.
+* `funko_cabelo_base.stl`: estilo Funko com cabelo até os ombros, vaso na mão e base colada nos pés;
+* `boneco_colorido.glb`: boneco colorido (pele, roupa azul, botas amarelas) para separar pelas cores.
 
 ## Atalhos
 

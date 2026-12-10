@@ -53,6 +53,8 @@ class Part:
     params: dict | None = field(default=None, compare=False)
     # malha antes dos furos de pino feitos por uma base (para refazer os furos ao editar a base)
     fit_source: trimesh.Trimesh | None = field(default=None, compare=False)
+    # cores do arquivo original (ColorProbe), para separar as partes pelas cores
+    colors: object | None = field(default=None, compare=False, repr=False)
 
     def with_(self, **changes) -> "Part":
         return replace(self, **changes)
