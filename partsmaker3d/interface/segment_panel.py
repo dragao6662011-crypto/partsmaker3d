@@ -4,8 +4,8 @@ from __future__ import annotations
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QColor, QIcon, QKeySequence, QPixmap, QShortcut
 from PySide6.QtWidgets import (
-    QButtonGroup, QCheckBox, QColorDialog, QComboBox, QFormLayout, QGridLayout, QHBoxLayout, QLabel, QListWidget,
-    QListWidgetItem, QPushButton, QScrollArea, QSlider, QVBoxLayout, QWidget,
+    QButtonGroup, QCheckBox, QColorDialog, QComboBox, QDoubleSpinBox, QFormLayout, QGridLayout, QHBoxLayout, QLabel, QListWidget,
+    QListWidgetItem, QPushButton, QScrollArea, QSlider, QSpinBox, QVBoxLayout, QWidget,
 )
 
 from ..segmentation.brush import TOOLS
@@ -70,6 +70,46 @@ class SegmentPanel(QWidget):
         hint.setObjectName("Hint")
         hint.setWordWrap(True)
         lay.addWidget(hint)
+
+        # --- sugestão pelas cores do arquivo (só aparece se o arquivo tem cores)
+        self.color_box = QWidget()
+        cl = QVBoxLayout(self.color_box)
+        cl.setContentsMargins(0, 4, 0, 4)
+        cl.addWidget(self._section("Cores do arquivo"))
+        chint = QLabel("O arquivo tem cores. Cada bloco de cor vira uma parte: a pele do rosto e a do braço, "
+                       "separadas pela roupa, viram duas peças.")
+        chint.setObjectName("Hint")
+        chint.setWordWrap(True)
+        cl.addWidget(chint)
+        cform2 = QFormLayout()
+        cform2.setContentsMargins(0, 0, 0, 0)
+        self.suggest_mode = QComboBox()
+        self.suggest_mode.addItem("Pelas cores do arquivo", "cores")
+        self.suggest_mode.addItem("Pela forma do personagem", "forma")
+        self.suggest_mode.setToolTip("Como o programa pinta as partes ao sugerir")
+        cform2.addRow("Sugerir:", self.suggest_mode)
+        self.color_diff = QSpinBox()
+        self.color_diff.setRange(5, 80)
+        self.color_diff.setValue(22)
+        self.color_diff.setToolTip("Cores mais parecidas que isso contam como a mesma cor (sombras da textura). "
+                                   "Aumente se uma cor se dividiu em várias; diminua se duas cores se juntaram.")
+        cform2.addRow("Juntar cores parecidas:", self.color_diff)
+        self.min_spot = QDoubleSpinBox()
+        self.min_spot.setRange(0.0, 20.0)
+        self.min_spot.setSingleStep(0.5)
+        self.min_spot.setDecimals(1)
+        self.min_spot.setSuffix(" %")
+        self.min_spot.setValue(0.5)
+        self.min_spot.setToolTip("Blocos de cor menores que essa parte da superfície (botões, olhos, sardas) "
+                                 "ficam com a cor em volta em vez de virar peça")
+        cform2.addRow("Ignorar manchas até:", self.min_spot)
+        cl.addLayout(cform2)
+        apply_colors = QPushButton("Aplicar")
+        apply_colors.setToolTip("Descarta a pintura atual e pinta de novo com estas opções")
+        apply_colors.clicked.connect(self.resuggest_requested)
+        cl.addWidget(apply_colors)
+        self.color_box.setVisible(False)
+        lay.addWidget(self.color_box)
 
         # --- partes (cores)
         lay.addWidget(self._section("Partes"))
@@ -241,6 +281,16 @@ class SegmentPanel(QWidget):
             self.parts.addItem(it)
         self._loading = False
         self.parts.setCurrentRow(min(max(cur, 0), len(parts) - 1) if parts else -1)
+
+    def set_has_colors(self, has: bool, mode: str = "cores"):
+        self.color_box.setVisible(has)
+        i = self.suggest_mode.findData(mode)
+        if i >= 0:
+            self.suggest_mode.setCurrentIndex(i)
+
+    def color_options(self) -> dict:
+        return {"mode": self.suggest_mode.currentData(), "max_diff": float(self.color_diff.value()),
+                "min_percent": float(self.min_spot.value())}
 
     def set_ai_ready(self, ready: bool):
         b = self.tool_buttons["ia"]

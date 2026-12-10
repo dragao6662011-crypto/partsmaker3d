@@ -80,8 +80,8 @@ jobs:
       - name: Publicar para download
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v0.4.1-build${{ github.run_number }}
-          name: PartsMaker 3D 0.4.1 (build ${{ github.run_number }})
+          tag_name: v0.4.2-build${{ github.run_number }}
+          name: PartsMaker 3D 0.4.2 (build ${{ github.run_number }})
           target_commitish: ${{ github.sha }}
           make_latest: true
           files: PartsMaker3D-Windows.zip

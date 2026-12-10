@@ -3,6 +3,7 @@ import os
 import time
 
 import numpy as np
+import trimesh
 import pytest
 
 pytest.importorskip("pytestqt")
@@ -499,3 +500,42 @@ def test_base_fit_flow(win, qtbot, models):
     assert abs(spec["center"][0] - (fig.bounds[0][0] + fig.bounds[1][0]) / 2 - 2.0) < 1e-6
     win.undo()  # um passo desfaz a base e os furos
     assert len(win.doc.parts) == 1 and win.doc.parts[0].fit_source is None
+
+
+def test_parts_by_file_colors(win, qtbot, tmp_path):
+    """Arquivo colorido: a pintura inicial segue as cores e cada bloco de cor vira uma peça."""
+    from test_colors import _doll
+    mesh, rgb = _doll()
+    path = tmp_path / "colorido.ply"
+    trimesh.Trimesh(mesh.vertices, mesh.faces, face_colors=np.c_[rgb, np.full(len(rgb), 255)],
+                    process=False).export(path)
+    win.ask_import_options = lambda r, reps: ImportOptions()
+    win.open_model(str(path))
+    wait_idle(qtbot, win)
+    assert win.doc.parts[0].colors is not None
+    # as cores do arquivo aparecem na tela (não fica tudo cinza); o botão Cores liga/desliga
+    pid = win.doc.parts[0].id
+    assert pid in win.viewport._file_colored
+    win.a_file_colors.trigger()
+    assert pid not in win.viewport._file_colored
+    win.a_file_colors.trigger()
+    assert pid in win.viewport._file_colored
+    win.start_parts()
+    wait_idle(qtbot, win, timeout=120)
+    assert win.seg_panel.color_box.isVisibleTo(win.seg_panel)
+    assert [p.name for p in win._painter.seg.parts] == ["Pele 1", "Azul", "Pele 2"]
+    # "pela forma" troca para a identificação geométrica e volta
+    win.seg_panel.suggest_mode.setCurrentIndex(win.seg_panel.suggest_mode.findData("forma"))
+    win._seg_resuggest()
+    wait_idle(qtbot, win, timeout=120)
+    assert "Azul" not in [p.name for p in win._painter.seg.parts]
+    win.seg_panel.suggest_mode.setCurrentIndex(win.seg_panel.suggest_mode.findData("cores"))
+    win._seg_resuggest()
+    wait_idle(qtbot, win, timeout=120)
+    assert len(win._painter.seg.parts) == 3
+    win.ask_split_notes = lambda notes: True
+    win.seg_panel.then_connectors.setChecked(False)
+    win.confirm_parts()
+    wait_idle(qtbot, win, timeout=120)
+    assert sorted(p.name for p in win.doc.parts) == ["Azul", "Pele 1", "Pele 2"]
+    assert all(p.mesh.is_watertight and p.colors is not None for p in win.doc.parts)

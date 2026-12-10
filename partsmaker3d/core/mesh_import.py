@@ -13,6 +13,8 @@ from dataclasses import dataclass, field
 import numpy as np
 import trimesh
 
+from .colors import ColorProbe, has_color, probe_from_3mf, probe_from_geometry
+
 log = logging.getLogger(__name__)
 
 SUPPORTED_FORMATS = {
@@ -41,6 +43,7 @@ class ImportError_(Exception):
 class ImportedMesh:
     name: str
     mesh: trimesh.Trimesh
+    colors: ColorProbe | None = None  # cores do arquivo (textura, cor por vértice, 3MF pintado)
 
 
 @dataclass
@@ -64,6 +67,10 @@ class ImportResult:
     def extents(self) -> np.ndarray:
         b = self.bounds
         return b[1] - b[0]
+
+    @property
+    def has_colors(self) -> bool:
+        return any(m.colors is not None for m in self.meshes)
 
     @property
     def face_count(self) -> int:
@@ -109,12 +116,14 @@ def _scene_meshes(scene: trimesh.Scene) -> list[ImportedMesh]:
         geom = scene.geometry.get(geom_name)
         if not isinstance(geom, trimesh.Trimesh) or len(geom.faces) == 0:
             continue
+        probe = probe_from_geometry(geom, transform)
         mesh = _clean_geometry(geom)
         mesh.apply_transform(transform)
         base = str(node_name or geom_name or "Malha")
         n = used.get(base, 0)
         used[base] = n + 1
-        out.append(ImportedMesh(name=base if n == 0 else f"{base} ({n + 1})", mesh=mesh))
+        out.append(ImportedMesh(name=base if n == 0 else f"{base} ({n + 1})", mesh=mesh,
+                                colors=probe if has_color(probe) else None))
     return out
 
 
@@ -141,6 +150,16 @@ def load_model(path: str) -> ImportResult:
             raw = fh.read()
     except OSError:
         raw = None
+
+    if fmt == "3mf" and raw is not None and not any(m.colors for m in meshes):
+        try:
+            probe = probe_from_3mf(raw)
+        except Exception:  # noqa: BLE001 - cor é um extra: nunca impede a importação
+            log.exception("Falha ao ler as cores do 3MF")
+            probe = None
+        if has_color(probe):
+            for m in meshes:
+                m.colors = probe
 
     result = ImportResult(path=path, format=fmt, meshes=meshes, raw_bytes=raw)
     _diagnose_orientation(result)

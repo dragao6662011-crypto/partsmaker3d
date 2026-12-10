@@ -40,9 +40,11 @@ def prepare_import(result: ImportResult, options: ImportOptions, color_offset: i
                    reports=None) -> ImportOutcome:
     """Executa o pipeline de importação sobre cópias (pesado: rodar em segundo plano)."""
     meshes = [(m.name, m.mesh) for m in result.meshes]
+    colors = [m.colors for m in result.meshes]
     factor = options.file_unit.to_mm
     if options.y_up_to_z_up:
         meshes = [(n, tf.rotated(m, tf.Y_UP_TO_Z_UP)) for n, m in meshes]
+        colors = [c and c.transformed(tf.Y_UP_TO_Z_UP) for c in colors]
     if options.target_height_mm:
         lo = np.min([m.bounds[0] for _, m in meshes], axis=0)
         hi = np.max([m.bounds[1] for _, m in meshes], axis=0)
@@ -50,6 +52,7 @@ def prepare_import(result: ImportResult, options: ImportOptions, color_offset: i
         factor = tf.height_factor(height_file, options.target_height_mm)
     if factor != 1.0:
         meshes = [(n, tf.scaled(m, factor)) for n, m in meshes]
+        colors = [c and c.transformed(_scale_matrix(factor)) for c in colors]
 
     repairs: list[RepairResult] = []
     parts = []
@@ -60,7 +63,8 @@ def prepare_import(result: ImportResult, options: ImportOptions, color_offset: i
             rr = repair_mesh(mesh, options.repair_options, name, before)
             repairs.append(rr)
             mesh = rr.mesh
-        parts.append(Part(name=name, mesh=mesh, color=palette_color(color_offset + i), source="importação"))
+        parts.append(Part(name=name, mesh=mesh, color=palette_color(color_offset + i), source="importação",
+                          colors=colors[i]))
     return ImportOutcome(parts=parts, repairs=repairs, scale_factor=factor)
 
 
@@ -73,7 +77,7 @@ def apply_import(doc: Document, result: ImportResult, options: ImportOptions, ou
         doc.original.data = result.raw_bytes
         doc.original.file_unit = options.file_unit
         doc.original_parts = tuple(
-            Part(name=m.name, mesh=m.mesh, source="original") for m in result.meshes
+            Part(name=m.name, mesh=m.mesh, source="original", colors=m.colors) for m in result.meshes
         )
         doc.name = os.path.splitext(doc.original.filename)[0]
     fixed = sum(1 for r in outcome.repairs if r.changed)
@@ -125,7 +129,7 @@ def split_part_components(doc: Document, part_id: str) -> int:
         new_parts.append(Part(
             name=f"{part.name} - Componente {i + 1}", mesh=mesh,
             color=part.color if i == 0 else palette_color(len(doc.parts) + i),
-            source="componente desconectado",
+            source="componente desconectado", colors=part.colors,
         ))
     parts = []
     for p in doc.parts:
@@ -167,7 +171,7 @@ def _transform_parts(doc: Document, part_ids, label: str, matrix, details=None, 
             base = None if (p.base_mesh is None or p.id in baked or not rigid) else tf.rotated(p.base_mesh, m)
             fit_src = None if p.fit_source is None else tf.rotated(p.fit_source, m)
             p = p.with_(mesh=tf.rotated(p.mesh, m), base_mesh=base, params=_moved_params(p.params, m),
-                        fit_source=fit_src)
+                        fit_source=fit_src, colors=p.colors and p.colors.transformed(m))
         elif p.id in baked:
             p = p.with_(base_mesh=None)
         parts.append(p)
@@ -277,7 +281,9 @@ def restore_original(doc: Document) -> None:
         return
     factor = doc.original.file_unit.to_mm
     parts = [Part(name=p.name, mesh=tf.scaled(p.mesh, factor) if factor != 1 else p.mesh,
-                  color=palette_color(i), source="original") for i, p in enumerate(doc.original_parts)]
+                  color=palette_color(i), source="original",
+                  colors=p.colors and (p.colors.transformed(_scale_matrix(factor)) if factor != 1 else p.colors))
+             for i, p in enumerate(doc.original_parts)]
     doc.apply("Restaurar original", doc.state.with_parts(parts))
 
 
@@ -299,9 +305,10 @@ def apply_cut(doc: Document, part_id: str, result) -> tuple[str, str]:
     if not result.valid:
         raise ValueError("O corte não passou na validação e não foi aplicado.")
     pos_name, neg_name = side_names(result.plane)
-    a = Part(name=f"{part.name} - {pos_name}", mesh=result.positive, color=part.color, source="corte por plano")
+    a = Part(name=f"{part.name} - {pos_name}", mesh=result.positive, color=part.color, source="corte por plano",
+             colors=part.colors)
     b = Part(name=f"{part.name} - {neg_name}", mesh=result.negative,
-             color=palette_color(len(doc.parts)), source="corte por plano")
+             color=palette_color(len(doc.parts)), source="corte por plano", colors=part.colors)
     parts = []
     for p in doc.parts:
         parts.extend([a, b] if p.id == part_id else [p])
@@ -457,7 +464,8 @@ def apply_split(doc: Document, part_id: str, result) -> list[str]:
         raise ValueError("A separação não passou na verificação e não foi aplicada.")
     new_parts, by_name = [], {}
     for name, mesh, color in result.pieces:
-        p = Part(name=name, mesh=mesh, color=tuple(float(c) for c in color), source="separar em partes")
+        p = Part(name=name, mesh=mesh, color=tuple(float(c) for c in color), source="separar em partes",
+                 colors=part.colors)
         new_parts.append(p)
         by_name[name] = p.id
     parts = []

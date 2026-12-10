@@ -71,12 +71,28 @@ def _cfg_sig(cfg):
     return r(cfg.to_dict())
 
 
-def _prepare_segmentation(mesh):
-    """Segundo plano: malha para pintar (triângulos compridos divididos) + identificação automática."""
+def _prepare_segmentation(mesh, colors=None, options=None):
+    """Segundo plano: malha para pintar (triângulos compridos divididos) + identificação automática.
+
+    Se a peça veio de um arquivo colorido, a sugestão padrão é pelas cores: cada bloco de cor vira uma parte.
+    """
     from ..segmentation.auto import propose
     from ..segmentation.labels import paint_mesh
     from ..segmentation.brush import Painter
     pm = paint_mesh(mesh)
+    options = options or {}
+    if colors is not None and options.get("mode", "cores") == "cores":
+        from ..segmentation.color_parts import propose_by_color
+        seg = propose_by_color(pm, colors, max_diff=options.get("max_diff", 22.0),
+                               min_percent=options.get("min_percent", 0.5))
+        painter = Painter(pm, seg)
+        if _ai_available():  # o Clique IA continua disponível para ajustes
+            try:
+                from ..segmentation.ai import AiViews
+                painter.ai = AiViews(pm)
+            except Exception:  # noqa: BLE001
+                log.exception("IA indisponível; seguindo só com as cores")
+        return painter
     geo = propose(pm)
     if _ai_available():
         # a IA olha o modelo de vários ângulos e confere as partes já na primeira sugestão
@@ -244,7 +260,7 @@ class MainWindow(QMainWindow):
                         "Criar uma base ou um totem com textos em relevo ou gravados "
                         "(com uma base selecionada: editar)", self.start_base)
         self.a_parts = A("parts", "Separar em partes", "brush", "K",
-                         "Identifica cabeça, tronco, braços, pernas e base e pinta cada parte de uma cor; "
+                         "Identifica cabeça, tronco, braços, pernas e base (ou usa as cores do arquivo colorido) e pinta cada parte de uma cor; "
                          "você confere, corrige com o pincel e separa", self.start_parts)
 
         self.a_front = A("v_front", "Frente", "view-front", "1", "Vista frontal", lambda: self._view("front"))
@@ -254,6 +270,10 @@ class MainWindow(QMainWindow):
         self.a_frame = A("v_frame", "Enquadrar", "frame", "F", "Enquadrar o modelo", self.viewport.frame)
         self.a_edges = A("v_edges", "Arestas", "edges", "W", "Mostrar a malha (arestas)",
                          self.viewport.set_show_edges, checkable=True)
+        self.a_file_colors = A("v_file_colors", "Cores", "brush", "T",
+                               "Mostrar as cores do arquivo (textura ou pintura) nas peças",
+                               lambda on: self.viewport.set_show_file_colors(on, self.doc.parts), checkable=True)
+        self.a_file_colors.setChecked(True)
         self.a_grid = A("v_grid", "Mesa", "grid", "G", "Mostrar a grade da mesa de impressão",
                         self.viewport.set_show_grid, checkable=True)
         self.a_grid.setChecked(True)
@@ -283,7 +303,8 @@ class MainWindow(QMainWindow):
         vt.setMovable(False)
         vt.setToolButtonStyle(Qt.ToolButtonTextUnderIcon)
         for a in (self.a_front, self.a_side, self.a_top, self.a_iso, self.a_frame, None,
-                  self.a_edges, self.a_grid, self.a_rulers, None, self.a_explode, self.a_section):
+                  self.a_file_colors, self.a_edges, self.a_grid, self.a_rulers, None, self.a_explode,
+                  self.a_section):
             vt.addSeparator() if a is None else vt.addAction(a)
         self.addToolBar(Qt.TopToolBarArea, vt)
 
@@ -305,7 +326,8 @@ class MainWindow(QMainWindow):
             m.addSeparator() if a is None else m.addAction(a)
         m = mb.addMenu("&Visualizar")
         for a in (self.a_front, self.a_side, self.a_top, self.a_iso, self.a_frame, None,
-                  self.a_edges, self.a_grid, self.a_rulers, None, self.a_explode, self.a_section):
+                  self.a_file_colors, self.a_edges, self.a_grid, self.a_rulers, None, self.a_explode,
+                  self.a_section):
             m.addSeparator() if a is None else m.addAction(a)
         m = mb.addMenu("Aj&uda")
         m.addAction(self.a_logs)
@@ -717,7 +739,11 @@ class MainWindow(QMainWindow):
         for p, rr in zip(outcome.parts, outcome.repairs):
             self._report_cache[p.id] = (id(p.mesh), rr.after)
         self.refresh(reset_camera=True)
-        self.statusBar().showMessage(f"{os.path.basename(result.path)} importado", 5000)
+        if result.has_colors:
+            self.statusBar().showMessage(f"{os.path.basename(result.path)} importado com cores. Use "
+                                         "“Separar em partes” (K) para separar pelas cores.", 12000)
+        else:
+            self.statusBar().showMessage(f"{os.path.basename(result.path)} importado", 5000)
         if any(r.changed for r in outcome.repairs):
             self.show_repair_results(outcome.repairs)
 
@@ -1369,7 +1395,7 @@ class MainWindow(QMainWindow):
             self.conn_panel.reload_profiles()
 
     # ===================================================== separar em partes
-    def start_parts(self):
+    def start_parts(self, *_, options=None):
         if self._busy or not self.doc.parts or self._seg_target or self._cut_target or self._conn_joint:
             return
         if len(self.selected) == 1:
@@ -1384,9 +1410,16 @@ class MainWindow(QMainWindow):
             self.toggle_explode(False)
         self.selected = [part.id]
         self.parts_panel.select_ids(self.selected)
-        self.set_busy("Reconhecendo as partes do personagem com a IA (até 1 minuto em modelos grandes)…"
-                      if _ai_available() else "Reconhecendo as partes do personagem…")
-        run_task(_prepare_segmentation, part.mesh,
+        colors = getattr(part, "colors", None)
+        if options is None:
+            options = {"mode": "cores"}
+        self._seg_options = dict(options)
+        if colors is not None and options.get("mode") == "cores":
+            self.set_busy("Separando as partes pelas cores do arquivo…")
+        else:
+            self.set_busy("Reconhecendo as partes do personagem com a IA (até 1 minuto em modelos grandes)…"
+                          if _ai_available() else "Reconhecendo as partes do personagem…")
+        run_task(_prepare_segmentation, part.mesh, colors, options,
                  on_done=lambda res: self._parts_ready(part.id, res),
                  on_error=lambda m, tb: self._error("Falha ao reconhecer as partes", m, tb))
 
@@ -1412,6 +1445,8 @@ class MainWindow(QMainWindow):
         self.seg_panel.start(part.name, float(np.linalg.norm(mesh.extents)))
         self._seg_refresh_parts(0)
         self.seg_panel.set_notes(seg.notes)
+        self.seg_panel.set_has_colors(getattr(part, "colors", None) is not None,
+                                      getattr(self, "_seg_options", {}).get("mode", "cores"))
         self._view("front")
         self.statusBar().showMessage("Confira as cores. Botão esquerdo pinta, botão direito gira. "
                                      "Enter separa as peças, Esc cancela.")
@@ -1804,9 +1839,10 @@ class MainWindow(QMainWindow):
         if self._seg_target is None or self._busy:
             return
         part = self.doc.state.part(self._seg_target)
+        options = self.seg_panel.color_options() if getattr(part, "colors", None) is not None else None
         self._end_parts_mode()
         self.selected = [part.id]
-        self.start_parts()
+        self.start_parts(options=options)
 
     def _end_parts_mode(self):
         self._seg_target = None
