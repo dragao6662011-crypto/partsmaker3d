@@ -270,6 +270,10 @@ class MainWindow(QMainWindow):
         self.a_frame = A("v_frame", "Enquadrar", "frame", "F", "Enquadrar o modelo", self.viewport.frame)
         self.a_edges = A("v_edges", "Arestas", "edges", "W", "Mostrar a malha (arestas)",
                          self.viewport.set_show_edges, checkable=True)
+        self.a_file_colors = A("v_file_colors", "Cores", "brush", "T",
+                               "Mostrar as cores do arquivo (textura ou pintura) nas peças",
+                               lambda on: self.viewport.set_show_file_colors(on, self.doc.parts), checkable=True)
+        self.a_file_colors.setChecked(True)
         self.a_grid = A("v_grid", "Mesa", "grid", "G", "Mostrar a grade da mesa de impressão",
                         self.viewport.set_show_grid, checkable=True)
         self.a_grid.setChecked(True)
@@ -299,7 +303,8 @@ class MainWindow(QMainWindow):
         vt.setMovable(False)
         vt.setToolButtonStyle(Qt.ToolButtonTextUnderIcon)
         for a in (self.a_front, self.a_side, self.a_top, self.a_iso, self.a_frame, None,
-                  self.a_edges, self.a_grid, self.a_rulers, None, self.a_explode, self.a_section):
+                  self.a_file_colors, self.a_edges, self.a_grid, self.a_rulers, None, self.a_explode,
+                  self.a_section):
             vt.addSeparator() if a is None else vt.addAction(a)
         self.addToolBar(Qt.TopToolBarArea, vt)
 
@@ -321,7 +326,8 @@ class MainWindow(QMainWindow):
             m.addSeparator() if a is None else m.addAction(a)
         m = mb.addMenu("&Visualizar")
         for a in (self.a_front, self.a_side, self.a_top, self.a_iso, self.a_frame, None,
-                  self.a_edges, self.a_grid, self.a_rulers, None, self.a_explode, self.a_section):
+                  self.a_file_colors, self.a_edges, self.a_grid, self.a_rulers, None, self.a_explode,
+                  self.a_section):
             m.addSeparator() if a is None else m.addAction(a)
         m = mb.addMenu("Aj&uda")
         m.addAction(self.a_logs)

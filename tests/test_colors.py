@@ -224,3 +224,13 @@ def test_jagged_color_border_is_cut_straight():
     # e a tampa de cima é um disco plano inteiro (π·9² ≈ 254 mm²), sem degraus
     cap = (body.face_normals[:, 2] > 0.99) & (body.triangles_center[:, 2] > 38)
     assert abs(body.area_faces[cap].sum() - np.pi * 81) < 0.05 * np.pi * 81
+
+
+def test_display_colors_fast_and_after_repair():
+    mesh, rgb = _doll()
+    probe = ColorProbe(mesh.triangles.astype(np.float32), rgb)
+    assert probe.display_colors(mesh) is probe.rgb  # malha igual à do arquivo: sem busca
+    sub = paint_mesh(mesh)  # malha diferente (subdividida): busca pelo centro mais próximo
+    got = probe.display_colors(sub)
+    z = sub.triangles_center[:, 2]
+    assert (np.abs(got[z > 50].astype(int) - SKIN).sum(axis=1) < 40).all()

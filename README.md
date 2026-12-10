@@ -164,7 +164,8 @@ Se o modelo veio **colorido**, as cores dele marcam onde cortar. Funciona com:
 * **3MF** com materiais/cores do padrão e **3MF pintado em multicor no Bambu Studio, OrcaSlicer ou
   PrusaSlicer** (cada filamento é uma cor, com a cor configurada no projeto).
 
-Ao abrir **Separar em partes** (K) numa peça colorida, a pintura inicial segue as cores do arquivo:
+Ao importar, as cores do arquivo aparecem nas peças (botão **Cores** na barra de visualização, atalho
+**T**, liga e desliga). Ao abrir **Separar em partes** (K) numa peça colorida, a pintura inicial segue as cores do arquivo:
 
 * **Cada bloco de cor vira uma parte.** Blocos da mesma cor que não se tocam são peças diferentes: se a
   pele do rosto e a pele das mãos estão separadas pela roupa, saem **Pele 1** (cabeça) e **Pele 2/3**

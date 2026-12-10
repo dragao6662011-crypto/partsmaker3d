@@ -59,6 +59,18 @@ class ColorProbe:
             out[s:s + chunk] = self.rgb[best]
         return out
 
+    def display_colors(self, mesh: trimesh.Trimesh) -> np.ndarray:
+        """Cor de cada face só para mostrar na tela (rápido: face idêntica ou o centro mais próximo)."""
+        n = len(mesh.faces)
+        if n == len(self.rgb) and n:
+            cen = np.asarray(mesh.triangles_center[:: max(n // 200, 1)], np.float64)
+            ref = self.triangles[:: max(n // 200, 1)].astype(np.float64).mean(axis=1)
+            if np.allclose(cen, ref, atol=1e-4 * max(float(np.ptp(ref)), 1.0)):
+                return self.rgb
+        tree = cKDTree(self.triangles.astype(np.float64).mean(axis=1))
+        _, idx = tree.query(np.asarray(mesh.triangles_center, np.float64), workers=-1)
+        return self.rgb[idx]
+
     # ------------------------------------------------- gravação no projeto
     def to_arrays(self) -> dict:
         return {"tri": self.triangles, "rgb": self.rgb}

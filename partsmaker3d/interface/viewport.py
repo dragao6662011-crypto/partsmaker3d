@@ -52,6 +52,8 @@ class Viewport(QWidget):
         self._colors: dict[str, tuple] = {}
         self._selected: set[str] = set()
         self._show_edges = False
+        self._show_file_colors = True  # cores do arquivo (textura/cor por vértice) nas peças
+        self._file_colored: set[str] = set()
         self._show_grid = True
         self._show_rulers = False
         self._grid_actor = None
@@ -101,19 +103,30 @@ class Viewport(QWidget):
             if pid not in wanted:
                 self.plotter.remove_actor(self._actors.pop(pid), render=False)
                 self._meshes.pop(pid, None)
+                self._file_colored.discard(pid)
         for p in parts:
             if self._meshes.get(p.id) != id(p.mesh):
                 if p.id in self._actors:
                     self.plotter.remove_actor(self._actors.pop(p.id), render=False)
+                poly = to_polydata(p.mesh)
+                rgb = self._file_rgb(p)
+                extra = {}
+                if rgb is not None:
+                    poly.cell_data["cores_arquivo"] = rgb
+                    extra = {"scalars": "cores_arquivo", "rgb": True}
                 actor = self.plotter.add_mesh(
-                    to_polydata(p.mesh), color=p.color, smooth_shading=len(p.mesh.faces) > 2000, split_sharp_edges=True,
+                    poly, color=p.color, smooth_shading=len(p.mesh.faces) > 2000, split_sharp_edges=True,
                     feature_angle=40,
                     show_edges=self._show_edges, edge_color="#20242c", specular=0.25,
                     specular_power=20, name=f"part-{p.id}", render=False, pickable=True,
-                    reset_camera=False,
+                    reset_camera=False, **extra,
                 )
                 self._actors[p.id] = actor
                 self._meshes[p.id] = id(p.mesh)
+                if rgb is not None:
+                    self._file_colored.add(p.id)
+                else:
+                    self._file_colored.discard(p.id)
             actor = self._actors[p.id]
             actor.SetVisibility(bool(p.visible) and p.id not in (self._cut_part_id, self._paint_part, self._preview_hidden))
             self._colors[p.id] = p.color
@@ -141,6 +154,23 @@ class Viewport(QWidget):
         else:
             self.plotter.render()
 
+    def _file_rgb(self, part):
+        """Cores do arquivo por face (uint8), ou None."""
+        probe = getattr(part, "colors", None)
+        if not self._show_file_colors or probe is None or not len(part.mesh.faces):
+            return None
+        try:
+            return np.ascontiguousarray(probe.display_colors(part.mesh), dtype=np.uint8)
+        except Exception:  # noqa: BLE001 - cor é só visual: nunca impede de mostrar a peça
+            log.exception("Falha ao mostrar as cores do arquivo")
+            return None
+
+    def set_show_file_colors(self, on: bool, parts=None) -> None:
+        self._show_file_colors = bool(on)
+        self._meshes.clear()  # redesenha as peças com/sem as cores
+        if parts is not None:
+            self.set_parts(parts, self._selected)
+
     def _scene_bounds(self, parts):
         vis = [p for p in parts if len(p.mesh.vertices)]
         if not vis:
@@ -154,6 +184,8 @@ class Viewport(QWidget):
         if actor is None:
             return
         prop = actor.GetProperty()
+        if pid in self._file_colored:  # selecionada: laranja; senão as cores do arquivo
+            actor.GetMapper().SetScalarVisibility(pid not in self._selected)
         if pid in self._selected:
             prop.SetColor(*SELECT_COLOR)
             prop.SetAmbient(0.15)

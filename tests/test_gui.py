@@ -513,6 +513,13 @@ def test_parts_by_file_colors(win, qtbot, tmp_path):
     win.open_model(str(path))
     wait_idle(qtbot, win)
     assert win.doc.parts[0].colors is not None
+    # as cores do arquivo aparecem na tela (não fica tudo cinza); o botão Cores liga/desliga
+    pid = win.doc.parts[0].id
+    assert pid in win.viewport._file_colored
+    win.a_file_colors.trigger()
+    assert pid not in win.viewport._file_colored
+    win.a_file_colors.trigger()
+    assert pid in win.viewport._file_colored
     win.start_parts()
     wait_idle(qtbot, win, timeout=120)
     assert win.seg_panel.color_box.isVisibleTo(win.seg_panel)
